@@ -38,7 +38,9 @@ fn core_span(model: &Model, wall: &Wall) -> (f64, f64) {
 /// How far the wall's location line is from its centreline, across the
 /// wall (left of start → end positive).
 pub fn location_offset(model: &Model, wall: &Wall) -> f64 {
-    offset_of(model, wall, wall.location)
+    // the exterior is on the right unless the wall is flipped
+    let out = if wall.flip { 1.0 } else { -1.0 };
+    offset_of(model, wall, wall.location) + out * wall.location_offset
 }
 
 /// Where `line` would lie across `wall`, from its centreline.
@@ -157,9 +159,27 @@ pub struct Kept {
     line: (DVec2, DVec2),
 }
 
+thread_local! {
+    static IN_PLACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` (an edit committed in it) with walls given another location
+/// line staying where they are, the line moving onto the wall instead:
+/// for *Draw by this line*, where the line is picked on the wall as it
+/// stands. Otherwise a new line or offset keeps the line and moves the
+/// wall (see [`lines_kept`]).
+pub fn in_place<R>(f: impl FnOnce() -> R) -> R {
+    let was = IN_PLACE.with(|c| c.replace(true));
+    let r = f();
+    IN_PLACE.with(|c| c.set(was));
+    r
+}
+
 /// The walls whose location line `tx` must leave where it is: those it
-/// makes thicker or thinner, gives another assembly or flips, without
-/// moving their ends or choosing another line. Read before `tx` applies.
+/// makes thicker or thinner, gives another assembly, flips, or puts on
+/// another location line or offset, without moving their ends. The line
+/// is the reference: choosing another line or offset moves the wall onto
+/// it, not the line off the wall. Read before `tx` applies.
 pub fn lines_kept(model: &Model, tx: &Transaction) -> Vec<Kept> {
     tx.ops
         .iter()
@@ -170,10 +190,15 @@ pub fn lines_kept(model: &Model, tx: &Transaction) -> Vec<Kept> {
             let (ElementKind::Wall(b), ElementKind::Wall(a)) = (&before.kind, &after.kind) else {
                 return None;
             };
-            let same_place = a.start == b.start && a.end == b.end && a.location == b.location;
-            let reshaped =
-                a.thickness != b.thickness || a.flip != b.flip || a.assembly != b.assembly;
-            (same_place && reshaped && !b.location.is_centre()).then(|| Kept {
+            let same_place = a.start == b.start && a.end == b.end;
+            let new_line = (a.location != b.location || a.location_offset != b.location_offset)
+                && !IN_PLACE.with(|c| c.get());
+            let reshaped = a.thickness != b.thickness
+                || a.flip != b.flip
+                || a.assembly != b.assembly
+                || new_line;
+            let on_centre = b.location.is_centre() && b.location_offset == 0.0;
+            (same_place && reshaped && (new_line || !on_centre)).then(|| Kept {
                 id: before.id,
                 line: location_line(model, b),
             })
@@ -811,6 +836,110 @@ mod tests {
     }
 
     #[test]
+    fn an_offset_location_line_stays_put_as_the_wall_changes() {
+        let (mut doc, _, _, wid) = setup();
+        // 50 mm off the centre, toward the exterior (the right: -y)
+        doc.edit(wid, "offset", |e| {
+            if let ElementKind::Wall(w) = &mut e.kind {
+                w.location_offset = 0.05;
+            }
+        })
+        .unwrap();
+        // the line is the reference: it stays, the wall moves 50 mm inward
+        let line = location_line(doc.model(), &wall(&doc, wid));
+        assert!(line.0.distance(DVec2::ZERO) < 1e-9, "{:?}", line.0);
+        assert!(wall(&doc, wid).start.distance(DVec2::new(0.0, 0.05)) < 1e-9);
+        doc.edit(wid, "thick", |e| {
+            if let ElementKind::Wall(w) = &mut e.kind {
+                w.thickness = 0.5;
+            }
+        })
+        .unwrap();
+        let w = wall(&doc, wid);
+        assert!((location_line(doc.model(), &w).0 - line.0).length() < 1e-9);
+        // the centre grows about the line: still 50 mm inside it
+        assert!(w.start.distance(DVec2::new(0.0, 0.05)) < 1e-9, "{:?}", w.start);
+        doc.edit(wid, "flip", |e| {
+            if let ElementKind::Wall(w) = &mut e.kind {
+                flip_wall(w);
+            }
+        })
+        .unwrap();
+        let w = wall(&doc, wid);
+        assert!((location_line(doc.model(), &w).0 - line.0).length() < 1e-9);
+        // the exterior now on the left: the centre 50 mm right of the line
+        assert!(w.start.distance(DVec2::new(0.0, -0.05)) < 1e-9, "{:?}", w.start);
+    }
+
+    #[test]
+    fn an_offset_wall_still_meets_the_wall_it_joins_at_a_corner() {
+        let (mut doc, level, _, a) = setup();
+        let b = Element::new(
+            "B",
+            ElementKind::Wall(Wall::new(level, DVec2::new(5.0, 0.0), DVec2::new(5.0, 5.0), 0.2, 2.5)),
+        );
+        let bid = b.id;
+        doc.commit(Transaction::new("B").insert(b)).unwrap();
+        for (id, o) in [(a, 0.05), (bid, -0.03)] {
+            doc.edit(id, "offset", |e| {
+                if let ElementKind::Wall(w) = &mut e.kind {
+                    w.location_offset = o;
+                }
+            })
+            .unwrap();
+        }
+        let m = doc.model();
+        let (wa, wb) = (wall(&doc, a), wall(&doc, bid));
+        // the lines stay where they were drawn, meeting at the corner
+        assert!(location_line(m, &wa).1.distance(DVec2::new(5.0, 0.0)) < 1e-9);
+        assert!(location_line(m, &wb).0.distance(DVec2::new(5.0, 0.0)) < 1e-9);
+        // the walls moved off them, and their faces still meet on the mitre
+        let j = crate::joins::wall_joins(m);
+        let (fa, fb) = (j[&a].footprint(&wa), j[&bid].footprint(&wb));
+        assert!(fa[1].distance(fb[0]) < 1e-9, "inside: {:?} {:?}", fa[1], fb[0]);
+        assert!(fa[2].distance(fb[3]) < 1e-9, "outside: {:?} {:?}", fa[2], fb[3]);
+        // A's line 50 mm outside its middle: A moved 50 mm in (+y); B's
+        // line 30 mm inside: B moved 30 mm out (+x)
+        assert!(fa[2].distance(DVec2::new(5.13, -0.05)) < 1e-9, "{:?}", fa[2]);
+    }
+
+    #[test]
+    fn walls_set_far_off_their_lines_still_join_where_the_lines_meet() {
+        let (mut doc, level, _, a) = setup();
+        // an L at (5, 0) and a T at (2.5, 0), on the location lines
+        let b = Element::new(
+            "B",
+            ElementKind::Wall(Wall::new(level, DVec2::new(5.0, 0.0), DVec2::new(5.0, 5.0), 0.2, 2.5)),
+        );
+        let c = Element::new(
+            "C",
+            ElementKind::Wall(Wall::new(level, DVec2::new(2.5, 0.0), DVec2::new(2.5, 4.0), 0.2, 2.5)),
+        );
+        let (bid, cid) = (b.id, c.id);
+        doc.commit(Transaction::new("B, C").insert(b).insert(c)).unwrap();
+        // A 500 mm in (+y), B 500 mm out (+x): the walls no longer touch
+        for (id, o) in [(a, 0.5), (bid, -0.5)] {
+            doc.edit(id, "offset", |e| {
+                if let ElementKind::Wall(w) = &mut e.kind {
+                    w.location_offset = o;
+                }
+            })
+            .unwrap();
+        }
+        let m = doc.model();
+        let (wa, wb, wc) = (wall(&doc, a), wall(&doc, bid), wall(&doc, cid));
+        let j = crate::joins::wall_joins(m);
+        // the L: run on to each other and mitred
+        let (fa, fb) = (j[&a].footprint(&wa), j[&bid].footprint(&wb));
+        assert!(fa[1].distance(fb[0]) < 1e-9, "inside: {:?} {:?}", fa[1], fb[0]);
+        assert!(fa[2].distance(fb[3]) < 1e-9, "outside: {:?} {:?}", fa[2], fb[3]);
+        assert!(fa[2].distance(DVec2::new(5.6, 0.4)) < 1e-9, "{:?}", fa[2]);
+        // the T: C runs on from its line's end to A's near face
+        let fc = j[&cid].footprint(&wc);
+        assert!((fc[0].y - 0.6).abs() < 1e-9 && (fc[3].y - 0.6).abs() < 1e-9, "{fc:?}");
+    }
+
+    #[test]
     fn a_thicker_wall_keeps_its_location_line() {
         let (mut doc, _, _, wid) = setup();
         doc.edit(wid, "loc", |e| {
@@ -819,10 +948,11 @@ mod tests {
             }
         })
         .unwrap();
-        // choosing the line moves nothing
-        assert_eq!(wall(&doc, wid).start, DVec2::ZERO);
+        // the line is the reference: the old centreline stays, and the
+        // wall moves inward (left) so its exterior face lies on it
         let line = location_line(doc.model(), &wall(&doc, wid));
-        assert!(line.0.distance(DVec2::new(0.0, -0.1)) < 1e-9);
+        assert!(line.0.distance(DVec2::ZERO) < 1e-9, "{:?}", line.0);
+        assert!(wall(&doc, wid).start.distance(DVec2::new(0.0, 0.1)) < 1e-9);
         doc.edit(wid, "thick", |e| {
             if let ElementKind::Wall(w) = &mut e.kind {
                 w.thickness = 0.5;
@@ -833,7 +963,7 @@ mod tests {
         assert!((location_line(doc.model(), &w).0 - line.0).length() < 1e-9);
         // the wall grew inwards, to its left
         assert!(
-            w.start.distance(DVec2::new(0.0, 0.15)) < 1e-9,
+            w.start.distance(DVec2::new(0.0, 0.25)) < 1e-9,
             "{:?}",
             w.start
         );
@@ -847,13 +977,13 @@ mod tests {
         let w = wall(&doc, wid);
         assert!((location_line(doc.model(), &w).0 - line.0).length() < 1e-9);
         assert!(
-            w.start.distance(DVec2::new(0.0, -0.35)) < 1e-9,
+            w.start.distance(DVec2::new(0.0, -0.25)) < 1e-9,
             "{:?}",
             w.start
         );
         // undoing the flip puts the centreline back too
         doc.undo();
-        assert!(wall(&doc, wid).start.distance(DVec2::new(0.0, 0.15)) < 1e-9);
+        assert!(wall(&doc, wid).start.distance(DVec2::new(0.0, 0.25)) < 1e-9);
     }
 
     #[test]

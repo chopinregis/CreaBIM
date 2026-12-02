@@ -393,6 +393,7 @@ fn assemblies_and_types(b: &mut Builder) {
             assembly: Some(b.id(name)),
             material: None,
             location: LocationLine::Centre,
+            location_offset: 0.0,
             height: None,
             curtain: None,
             screen: None,
@@ -411,6 +412,7 @@ fn assemblies_and_types(b: &mut Builder) {
             assembly: None,
             material: cedar,
             location: LocationLine::Centre,
+            location_offset: 0.0,
             height: None,
             curtain: None,
             screen: Some(Box::new(ScreenPattern {
@@ -429,6 +431,7 @@ fn assemblies_and_types(b: &mut Builder) {
             assembly: None,
             material: bronze,
             location: LocationLine::Centre,
+            location_offset: 0.0,
             height: None,
             curtain: Some(CurtainGrid {
                 vertical: GridRule::Count(3),
