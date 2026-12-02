@@ -526,6 +526,7 @@ Which fields a category uses: wall: `thickness` (or `assembly`), `material`, `lo
 | `material` | string |  | A material's id. |
 | `location` | [Location](#location) |  | A wall type's location line. |
 | `boundary` | integer |  | With location `layer-boundary`: which boundary, counted from the exterior face (0) to the interior face (the layer count). |
+| `location_offset` | number |  | How far a wall type's location line lies past the line `location` names, toward the exterior face (negative: toward the interior). |
 | `height` | number |  | A wall type's height for new walls; a door or window's height. |
 | `width` | number |  |  |
 | `sill` | number |  |  |
@@ -600,6 +601,7 @@ A straight wall along its centreline on a level.
 | `assembly` | string |  |  |
 | `location` | [Location](#location) |  |  |
 | `boundary` | integer |  | With location `layer-boundary`: which boundary, counted from the exterior face (0) to the interior face (the layer count). |
+| `location_offset` | number |  | How far the location line lies past the line `location` names, toward the exterior face (negative: toward the interior). `start` and `end` are on the centreline whatever it is. |
 | `flip` | boolean | default `false` | The exterior face on the left instead of the right. |
 | `attach_top` | array of string |  | Roofs and slabs (ids) the top follows the underside of. |
 

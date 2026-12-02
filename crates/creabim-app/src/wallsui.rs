@@ -94,7 +94,7 @@ pub(super) fn wall_fields(
                     for (l, name) in lines {
                         if ui
                             .selectable_value(&mut w.location, l, name)
-                            .on_hover_text("Draw and dimension the wall on this line between layers. The wall stays where it is.")
+                            .on_hover_text("Draw and dimension the wall on this line between layers. The location line stays where it is and the wall moves onto it.")
                             .changed()
                         {
                             label = "Wall location line"
@@ -104,9 +104,17 @@ pub(super) fn wall_fields(
             })
             .response
             .on_hover_text(
-                "The line the wall is drawn and dimensioned on. It stays put when the wall gets thicker, changes its layers or is flipped.",
+                "The line the wall is drawn and dimensioned on. It stays put when you choose another line here (the wall moves onto it), and when the wall gets thicker, changes its layers or is flipped.",
             );
     });
+    let r = crate::props::row(ui, "Line offset", |ui| {
+        crate::props::fill(ui, crate::units::drag(&mut w.location_offset).range(-5.0..=5.0))
+            .on_hover_text("How far the location line lies past the line chosen above, toward the exterior face (negative: toward the interior). The line stays where it is and the wall moves off it.")
+            .changed()
+    });
+    if r {
+        label = "Wall location line"
+    }
 
     ui.add_space(4.0);
     // its level is the Element tab's Level row, at the top (REV04 §1)

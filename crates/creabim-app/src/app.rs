@@ -5220,6 +5220,15 @@ impl CreaBimApp {
             if let Some(s) = status {
                 self.status = s;
             }
+            // every selected wall's location line, not only the active one's
+            if self.plan.tool == Tool::Select {
+                handles::draw_location_lines(
+                    self.doc.model(),
+                    &painter,
+                    &input,
+                    &self.selection.others,
+                );
+            }
             // a corner palette's Mirror or Scale (MU142)
             if let Some(c) = handles::take_palette_command() {
                 match c.modal() {
@@ -8976,6 +8985,9 @@ impl CreaBimApp {
                         ui.selectable_value(&mut self.plan.wall_location, l, l.label());
                     }
                 });
+            ui.label("Offset:");
+            ui.add(crate::units::drag(&mut self.plan.wall_location_offset).range(-5.0..=5.0))
+                .on_hover_text("How far the line you draw lies past the location line, toward the exterior face");
             crate::props::tickbox(ui, &mut self.plan.wall_flip, "Exterior left");
         });
     }

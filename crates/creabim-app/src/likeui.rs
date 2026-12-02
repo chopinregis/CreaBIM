@@ -37,6 +37,7 @@ pub(super) struct Likeness {
 pub(super) struct OwnSettings {
     wall_thickness: f64,
     wall_location: creabim_core::LocationLine,
+    wall_location_offset: f64,
     members: crate::memberstool::MemberSettings,
     types: HashMap<creabim_core::TypeCategory, ElementId>,
     objects: crate::objecttool::ObjectSettings,
@@ -133,6 +134,7 @@ impl CreaBimApp {
             self.like.own = Some(OwnSettings {
                 wall_thickness: self.plan.wall_thickness,
                 wall_location: self.plan.wall_location,
+                wall_location_offset: self.plan.wall_location_offset,
                 members: self.plan.members.clone(),
                 types: self.plan.types.clone(),
                 objects: self.plan.objects.clone(),
@@ -151,6 +153,7 @@ impl CreaBimApp {
             ElementKind::Wall(w) => {
                 self.plan.wall_thickness = w.thickness;
                 self.plan.wall_location = w.location;
+                self.plan.wall_location_offset = w.location_offset;
             }
             ElementKind::Opening(o) => {
                 let m = &mut self.plan.members;
@@ -233,6 +236,7 @@ impl CreaBimApp {
         if let Some(o) = self.like.own.take() {
             self.plan.wall_thickness = o.wall_thickness;
             self.plan.wall_location = o.wall_location;
+            self.plan.wall_location_offset = o.wall_location_offset;
             // the drawing in hand (a stair's line, a railing's path) stays
             let mut m = o.members;
             m.stair_line = std::mem::take(&mut self.plan.members.stair_line);
