@@ -378,6 +378,7 @@ pub(crate) fn type_from(category: TypeCategory, curtain: bool, p: &Props) -> Typ
                 assembly: None,
                 material: None,
                 location,
+                location_offset: 0.0,
                 height: len(p, "DefaultHeight").filter(|h| *h > 0.0),
                 curtain,
                 screen: screen_from(p).map(Box::new),

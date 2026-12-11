@@ -1070,6 +1070,11 @@ pub struct Wall {
     /// line stays put when the wall gets thicker, changes assembly or flips.
     #[serde(default, skip_serializing_if = "LocationLine::is_centre")]
     pub location: LocationLine,
+    /// How far the location line lies past the line `location` names,
+    /// metres, toward the exterior face (negative: toward the interior):
+    /// *Centre* with 0.05 is 50 mm off the centre, outward.
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub location_offset: f64,
     /// Where the top is: `height` above the base, or tied to a level (then
     /// `height` follows the levels; see [`crate::walls`]).
     #[serde(default, skip_serializing_if = "WallTop::is_unconnected")]
@@ -1250,6 +1255,7 @@ impl Wall {
             assembly: None,
             flip: false,
             location: LocationLine::Centre,
+            location_offset: 0.0,
             top: WallTop::Unconnected,
             disallow_join: [false; 2],
             attach_top: vec![],
@@ -2411,7 +2417,7 @@ fn one() -> f64 {
     1.0
 }
 
-fn is_zero_f64(v: &f64) -> bool {
+pub(crate) fn is_zero_f64(v: &f64) -> bool {
     *v == 0.0
 }
 

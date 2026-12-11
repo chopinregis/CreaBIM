@@ -3240,6 +3240,11 @@ impl CreaBimApp {
                 self.plan.types.remove(&creabim_core::TypeCategory::Wall);
                 self.plan.wall_thickness = v.clamp(0.05, 1.0)
             }
+            "wall.location_offset" => {
+                // a location line of its own: new walls have no type
+                self.plan.types.remove(&creabim_core::TypeCategory::Wall);
+                self.plan.wall_location_offset = v.clamp(-5.0, 5.0)
+            }
             k if k.starts_with("object.") => crate::objecttool::set_option(&mut self.plan, k, v),
             k if k.starts_with("part.") => crate::partstool::set_option(&mut self.plan, k, v),
             k if k.starts_with("member.") => {
@@ -3438,6 +3443,11 @@ impl CreaBimApp {
                 "kind": "menu", "key": "wall.location", "label": "Location line",
                 "value": self.plan.wall_location.label(),
                 "hint": "The line you draw new walls on: it stays put when they get thicker or are flipped",
+            }));
+            options.push(json!({
+                "kind": "number", "key": "wall.location_offset", "label": "Offset",
+                "value": self.plan.wall_location_offset, "unit": "m", "step": 0.01, "min": -5.0, "max": 5.0,
+                "hint": "How far the line you draw lies past the location line, toward the exterior face (negative: toward the interior)",
             }));
             options.push(json!({
                 "kind": "toggle", "id": "wall.flipnew", "label": "Exterior left",

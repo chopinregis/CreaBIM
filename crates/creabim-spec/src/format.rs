@@ -243,6 +243,10 @@ spec_struct! {
         /// With location `layer-boundary`: which boundary, counted from
         /// the exterior face (0) to the interior face (the layer count).
         boundary: Option<u32>,
+        /// How far a wall type's location line lies past the line
+        /// `location` names, toward the exterior face (negative: toward
+        /// the interior).
+        location_offset: Option<f64>,
         /// A wall type's height for new walls; a door or window's height.
         height: Option<f64>,
         width: Option<f64>,
@@ -618,6 +622,10 @@ spec_struct! {
         /// With location `layer-boundary`: which boundary, counted from
         /// the exterior face (0) to the interior face (the layer count).
         boundary: Option<u32>,
+        /// How far the location line lies past the line `location` names,
+        /// toward the exterior face (negative: toward the interior).
+        /// `start` and `end` are on the centreline whatever it is.
+        location_offset: Option<f64>,
         /// The exterior face on the left instead of the right.
         flip: bool = false,
         /// Roofs and slabs (ids) the top follows the underside of.
