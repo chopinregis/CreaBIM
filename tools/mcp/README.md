@@ -73,6 +73,19 @@ Use IDs from `live_inspect` and the latest revision for each edit. Live edits us
 
 The wall uses the application's native editing and undo history. Save in CreaBIM before opening or creating another project. If the document changes, inspect again before editing. A stale revision is rejected. If a connection fails after sending a command, check the model in the app before retrying because the edit may already have completed.
 
+### Check the open model
+
+Call `live_check_model(document_id, expected_revision)` with the ID and revision from `live_inspect`. It reads the whole model, including unsaved changes, and leaves the selection and undo history alone. Omit `kind` to run all four native checks or pass one of the following values.
+
+| `kind` | `element_ids` in order | Finding |
+| --- | --- | --- |
+| `blocked_opening` | Object, opening | `blocks` is `opening` for an obstructed opening or passage and `swing` for a door's sweep. |
+| `overlapping_walls` | Two walls | Parallel straight walls on the same level overlap in plan and height. |
+| `stacked_copy` | Copy | A physical element coincides exactly with an earlier one. Review it before deleting anything. |
+| `layer_issue` | Wall | A manually adjusted layer leaves a `gap` or `overlap` at a join. Read `fit`, `distance_m` in metres, zero-based `layer_index` and `at_end` (false for the start). |
+
+The response includes `issues` and the total `matched_count` before paging. Use `offset` (default 0) and `limit` (default 50, range 1–200). A copied wall can trigger two checks. If the revision changes, inspect again and restart from the first page.
+
 ### Doors, windows, slabs, stairs and railings
 
 - `live_create_door` and `live_create_window` take a host `wall_id`. Choose a door or window type from `live_inspect` and pass the center measured from the wall start. For explicit dimensions, pass `name`, `offset` to the near edge from the wall start, `width`, `height` and `sill`.
