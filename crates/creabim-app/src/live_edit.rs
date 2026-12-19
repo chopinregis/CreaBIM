@@ -7,6 +7,10 @@ use glam::{DVec2, DVec3};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+
+#[path = "live_transforms.rs"]
+mod live_transforms;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -173,11 +177,7 @@ pub(super) fn execute(doc: &mut Document, command: &str, args: Value) -> Result<
             if a.delta == [0.0, 0.0, 0.0] {
                 return Err("Move delta must not be zero".into());
             }
-            let before = doc
-                .model()
-                .get(a.element_id)
-                .ok_or("Element not found")?
-                .clone();
+            let before = doc.model().get(a.element_id).ok_or("Element not found")?;
             if !matches!(
                 before.kind,
                 ElementKind::Wall(_)
@@ -187,13 +187,10 @@ pub(super) fn execute(doc: &mut Document, command: &str, args: Value) -> Result<
             ) {
                 return Err("Moving this element type is not supported yet".into());
             }
-            let after = creabim_core::transform::transformed(
-                doc.model(),
-                &before,
-                &Xform::Move(DVec3::from_array(a.delta)),
-            )
-            .ok_or("This element cannot be moved by that displacement")?;
-            if after == before {
+            let by = Xform::Move(DVec3::from_array(a.delta));
+            let after = creabim_core::transform::transformed(doc.model(), before, &by)
+                .ok_or("This element cannot be moved by that displacement")?;
+            if after == *before {
                 return Err("Move would not change the element".into());
             }
             match &after.kind {
@@ -229,69 +226,14 @@ pub(super) fn execute(doc: &mut Document, command: &str, args: Value) -> Result<
                 }
             }
             let mut changed = vec![after];
-            let following = creabim_core::joins::follow(doc.model(), &mut changed);
-            let mut tx = Transaction::new("Move element (MCP)");
-            if before != changed[0] {
-                tx = tx.replace(before, changed.remove(0));
-            }
-            for (old, new) in following {
-                tx = tx.replace(old, new);
-            }
-            if tx.ops.is_empty() {
-                return Err("Move would not change the element".into());
-            }
-            for op in &tx.ops {
-                if let Op::Replace { after, .. } = op {
-                    check_geometry(doc, after)?;
-                }
-            }
-            let replacement = |id| {
-                tx.ops.iter().find_map(|op| match op {
-                    Op::Replace { after, .. } if after.id == id => Some(after),
-                    _ => None,
-                })
-            };
-            let mut openings: std::collections::HashMap<ElementId, Vec<(&Opening, &Opening)>> =
-                std::collections::HashMap::new();
-            for original in doc.model().iter() {
-                let ElementKind::Opening(previous) = &original.kind else {
-                    continue;
-                };
-                let current = replacement(original.id).unwrap_or(original);
-                let ElementKind::Opening(opening) = &current.kind else {
-                    continue;
-                };
-                let Some(host) = replacement(opening.host) else {
-                    continue;
-                };
-                let ElementKind::Wall(wall) = &host.kind else {
-                    continue;
-                };
-                if opening.offset + opening.width > wall.length() + 1e-9
-                    || opening.sill + opening.height
-                        > creabim_core::walls::constrained_height(doc.model(), wall)
-                            .unwrap_or(wall.height)
-                            + 1e-9
-                {
-                    return Err("Move would place an existing opening outside its host wall".into());
-                }
-                openings
-                    .entry(opening.host)
-                    .or_default()
-                    .push((previous, opening));
-            }
-            for group in openings.values() {
-                for i in 0..group.len() {
-                    for j in i + 1..group.len() {
-                        if !openings_overlap(group[i].0, group[j].0)
-                            && openings_overlap(group[i].1, group[j].1)
-                        {
-                            return Err("Move would cause existing openings to overlap".into());
-                        }
-                    }
-                }
-            }
-            doc.commit(tx).map_err(|e| e.to_string())?;
+            let model = doc.model();
+            let present = in_working_phase(doc);
+            let along = creabim_core::transform::carried_along(model, &[before.id]);
+            changed.extend(along.into_iter().filter_map(move |id| {
+                let e = model.get(id).filter(|e| present(e))?;
+                creabim_core::transform::transformed(model, e, &by)
+            }));
+            commit_geometry(doc, changed, "Move element (MCP)")?;
             let e = doc
                 .model()
                 .get(a.element_id)
@@ -347,8 +289,96 @@ pub(super) fn execute(doc: &mut Document, command: &str, args: Value) -> Result<
             }
             Ok(json!({"undone": label}))
         }
-        _ => Err("Unknown live MCP command".into()),
+        _ => live_transforms::execute(doc, command, args),
     }
+}
+
+fn in_working_phase(doc: &Document) -> impl Fn(&Element) -> bool + '_ {
+    use creabim_core::phases::{self, Status};
+    let list = phases::list(doc.model());
+    let at = phases::stands_at(list, doc.working_phase());
+    let options = phases::chosen(doc.model(), doc.working_option().as_slice());
+    move |e| {
+        matches!(
+            phases::reads(list, e.phase, at, &options),
+            Status::Existing | Status::New
+        )
+    }
+}
+
+fn commit_geometry(
+    doc: &mut Document,
+    mut changed: Vec<Element>,
+    label: &str,
+) -> Result<(), String> {
+    let following = creabim_core::joins::follow(doc.model(), &mut changed);
+    let mut tx = Transaction::new(label);
+    for after in changed {
+        let before = doc.model().get(after.id).ok_or("Element not found")?;
+        if *before != after {
+            tx = tx.replace(before.clone(), after);
+        }
+    }
+    if !following
+        .iter()
+        .map(|(old, _)| old)
+        .all(in_working_phase(doc))
+    {
+        return Err("A joined element is outside the working phase or option".into());
+    }
+    for (old, new) in following {
+        tx = tx.replace(old, new);
+    }
+    if tx.ops.is_empty() {
+        return Err("Move would not change the element".into());
+    }
+    let mut replacements = HashMap::new();
+    for op in &tx.ops {
+        if let Op::Replace { after, .. } = op {
+            check_geometry(doc, after)?;
+            replacements.insert(after.id, after);
+        }
+    }
+    let mut openings: HashMap<ElementId, Vec<(&Opening, &Opening)>> = HashMap::new();
+    for original in doc.model().iter() {
+        let ElementKind::Opening(previous) = &original.kind else {
+            continue;
+        };
+        let current = replacements.get(&original.id).copied().unwrap_or(original);
+        let ElementKind::Opening(opening) = &current.kind else {
+            continue;
+        };
+        let Some(host) = replacements.get(&opening.host) else {
+            continue;
+        };
+        let ElementKind::Wall(wall) = &host.kind else {
+            continue;
+        };
+        if opening.offset + opening.width > wall.length() + 1e-9
+            || opening.sill + opening.height
+                > creabim_core::walls::constrained_height(doc.model(), wall).unwrap_or(wall.height)
+                    + 1e-9
+        {
+            return Err("Move would place an existing opening outside its host wall".into());
+        }
+        openings
+            .entry(opening.host)
+            .or_default()
+            .push((previous, opening));
+    }
+    for group in openings.values() {
+        for i in 0..group.len() {
+            for j in i + 1..group.len() {
+                if !openings_overlap(group[i].0, group[j].0)
+                    && openings_overlap(group[i].1, group[j].1)
+                {
+                    return Err("Move would cause existing openings to overlap".into());
+                }
+            }
+        }
+    }
+    doc.commit(tx).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[cfg(test)]
