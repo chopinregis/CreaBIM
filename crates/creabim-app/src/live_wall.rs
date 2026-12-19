@@ -21,6 +21,9 @@ struct WallRequest {
     location: Option<LocationLine>,
 }
 
+#[path = "live_visual.rs"]
+mod live_visual;
+
 #[path = "live_edit.rs"]
 mod live_edit;
 
@@ -40,25 +43,30 @@ impl CreaBimApp {
         }
     }
 
-    fn use_active_wall_phase(&mut self) -> Result<(), String> {
-        if creabim_core::phases::list(self.doc.model()).is_empty() {
-            return Ok(());
-        }
-        let focus = self.areas.focus;
+    fn live_pane(&self) -> Option<Shows> {
         let pane = match self.placement {
-            PlanPlacement::Docked => self.areas.root.areas().get(focus).copied(),
+            PlanPlacement::Docked => self.areas.root.areas().get(self.areas.focus).copied(),
             PlanPlacement::Overlay | PlanPlacement::Window if self.live_plan_active => {
                 Some(Shows::Current)
             }
             _ => Some(Shows::Model),
         };
-        let view = match pane {
+        match pane {
+            Some(Shows::Current) => self.active_view.map(Shows::View),
+            _ => pane,
+        }
+    }
+
+    fn use_active_wall_phase(&mut self) -> Result<(), String> {
+        if creabim_core::phases::list(self.doc.model()).is_empty() {
+            return Ok(());
+        }
+        let view = match self.live_pane() {
             Some(Shows::Model) => {
                 self.work_in_phase(PhaseOf::Window3d);
                 return Ok(());
             }
             Some(Shows::View(id)) => Some(id),
-            Some(Shows::Current) => self.active_view,
             _ => None,
         };
         let view = view
@@ -66,7 +74,7 @@ impl CreaBimApp {
             .ok_or("Activate a model view in CreaBIM to choose the editing phase")?;
         // A docked area can show the same drawing at a phase of its own.
         if self.placement == PlanPlacement::Docked {
-            crate::phaselens::set_lens(self.area_phase(focus).map(|p| (view, p)));
+            crate::phaselens::set_lens(self.area_phase(self.areas.focus).map(|p| (view, p)));
         }
         self.work_in_phase(PhaseOf::View(view));
         crate::phaselens::set_lens(None);
@@ -110,6 +118,7 @@ impl CreaBimApp {
     }
 
     pub(super) fn poll_live_mcp(&mut self, ctx: &egui::Context) {
+        self.tick_live_highlight(ctx);
         let Some(request) = self
             .live_bridge
             .as_ref()
@@ -234,6 +243,17 @@ impl CreaBimApp {
                 ("unsaved".into(), json!(self.unsaved())),
             ]);
             return Ok(result);
+        }
+        if matches!(
+            command,
+            "set_selection"
+                | "zoom_to_elements"
+                | "highlight_elements"
+                | "isolate_elements"
+                | "clear_isolation"
+        ) {
+            self.guard_live_edit(document_id, expected_revision)?;
+            return self.live_visual(command, args);
         }
         if command != "create_wall" {
             return Err("Unknown live MCP command".into());
