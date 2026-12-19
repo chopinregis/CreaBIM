@@ -83,6 +83,25 @@ The wall uses the application's native editing and undo history. Save in CreaBIM
 
 Each command uses the active modeling pane's phase and expects the current document ID and revision. Coordinates and sizes are in metres.
 
+### Compact reads
+
+Start with `live_get_summary()` for the open document ID, path, revision, unsaved state and counts by kind. Counts include definitions, drawings and unsaved changes. Pass the ID and revision as `document_id` and `expected_revision` for the reads below. Use the same revision across pages.
+
+- `live_get_properties` takes 1–200 `element_ids` and a list of `fields`. Each row contains the ID and just those fields, in input order. Choose `name`, `kind`, `mark` (explicit), `ifc_class`, `level_id`, `type_id`, `material_id` (direct assignment), or a measurement below. Openings follow their host's level. Unknown IDs or fields fail the request. Ask for fewer rows if the response exceeds 1 MiB.
+- `live_aggregate` counts matches, optionally filtering by `kind`, `level_id` and `type_id`. Group by `kind`, `level_id`, `type_id` or `material_id` with `group_by`. For example, use `kind="Wall", field="length_m", group_by="level_id"` for total and average wall length per level. Missing group keys are null. Without grouping there is one row for all matches.
+- `live_get_relationships` takes an `element_id` and returns its required direct `references`, a page of direct `dependents` and their total `dependent_count`. For example, an opening references its wall. Optional links such as finishes are excluded.
+
+Groups and dependents accept `offset` (default 0) and `limit` (default 50, maximum 200). Totals cover all matches. For a numeric `field`, each group includes `sum`, `avg` and `value_count`. Null measurements are skipped. Without any values, both sum and average are null.
+
+| Field | Applies to |
+| --- | --- |
+| `length_m` | Wall axis and beam length in plan |
+| `height_m` | Walls, levels, openings, ceilings, railings, columns with fixed or constrained heights, stairs and rooms with explicit heights |
+| `width_m` | Openings, beams and stairs |
+| `depth_m` | Beams |
+| `thickness_m` | Walls, slabs, roofs and ceilings |
+| `elevation_m` | Levels |
+
 ## Test
 
 ```sh
