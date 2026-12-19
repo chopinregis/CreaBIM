@@ -83,6 +83,10 @@ The wall uses the application's native editing and undo history. Save in CreaBIM
 
 Each command uses the active modeling pane's phase and expects the current document ID and revision. Coordinates and sizes are in metres.
 
+### Changed and deleted elements
+
+Call `live_get_changes(document_id, since_revision)` with a revision from an earlier live call. It returns the current revision and unique IDs touched since then, split into `changed_ids` (present) and `deleted_ids` (absent). Undo and redo count. Recheck dependent calculations separately. The in-memory log starts on first use and retains 4,096 operations or redraws. If `resync_required` is true, refresh the model instead of applying a partial update.
+
 ## Test
 
 ```sh

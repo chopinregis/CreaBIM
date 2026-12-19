@@ -32,6 +32,7 @@ class LiveElementEditsTest(unittest.IsolatedAsyncioTestCase):
         document = {'document_id': 'doc'}
         edit = {**document, 'expected_revision': 7}
         cases = (
+            ('get_changes', 'get_changes', document, {'since_revision': 5}),
             ('inspect', 'inspect_document', {}, {'offset': 1, 'limit': 10, 'kind': 'Wall'}),
             ('get_element', 'get_element', document, {'element_id': 'wall'}),
             ('move_element', 'move_element', edit, {'element_id': 'wall', 'delta': [2, 3, 0]}),
@@ -43,6 +44,7 @@ class LiveElementEditsTest(unittest.IsolatedAsyncioTestCase):
                 await client.initialize()
                 tools = {tool.name: tool for tool in (await client.list_tools()).tools}
                 self.assertTrue(tools['live_get_element'].annotations.readOnlyHint)
+                self.assertTrue(tools['live_get_changes'].annotations.readOnlyHint)
                 for action in ('move_element', 'delete_element', 'undo'):
                     self.assertTrue(tools[f'live_{action}'].annotations.destructiveHint)
                 for tool, command, guards, args in cases:
