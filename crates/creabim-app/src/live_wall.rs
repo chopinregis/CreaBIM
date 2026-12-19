@@ -73,7 +73,7 @@ impl CreaBimApp {
         Ok(())
     }
 
-    fn guard_live_edit(
+    fn guard_live_revision(
         &self,
         document_id: Option<&str>,
         expected_revision: Option<u64>,
@@ -84,6 +84,15 @@ impl CreaBimApp {
         if expected_revision != Some(self.doc.model().revision()) {
             return Err("The document revision changed; inspect it before editing".into());
         }
+        Ok(())
+    }
+
+    fn guard_live_edit(
+        &self,
+        document_id: Option<&str>,
+        expected_revision: Option<u64>,
+    ) -> Result<(), String> {
+        self.guard_live_revision(document_id, expected_revision)?;
         if self.close_ask
             || self.save_as_dialog.is_some()
             || self.plan.has_input()
@@ -124,7 +133,10 @@ impl CreaBimApp {
                 || !self.shell.keys.is_empty()
                 || self.shell.web.as_ref().is_some_and(|web| web.has_pending())
         };
-        let read_only = matches!(request.command.as_str(), "inspect_document" | "get_element");
+        let read_only = matches!(
+            request.command.as_str(),
+            "inspect_document" | "get_element" | "list_catalogue"
+        );
         let result = if !read_only && interacting() {
             Err("Finish the current interaction in CreaBIM before editing".into())
         } else {
@@ -165,6 +177,10 @@ impl CreaBimApp {
             }));
         }
 
+        if command == "list_catalogue" {
+            self.guard_live_revision(document_id, expected_revision)?;
+            return self.live_list_catalogue(args);
+        }
         let model = self.doc.model();
         if live_structure::handles(command) {
             self.guard_live_edit(document_id, expected_revision)?;
@@ -290,6 +306,9 @@ impl CreaBimApp {
 
 #[path = "live_structure.rs"]
 mod live_structure;
+
+#[path = "live_objects.rs"]
+mod live_objects;
 
 #[cfg(test)]
 mod tests {
