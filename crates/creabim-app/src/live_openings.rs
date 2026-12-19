@@ -109,7 +109,7 @@ impl OpeningEdit {
 #[serde(deny_unknown_fields)]
 struct CreateSlabRequest {
     level_id: ElementId,
-    boundary: Vec<[f64; 2]>,
+    boundary: Vec<DVec2>,
     name: Option<String>,
     thickness: Option<f64>,
 }
@@ -151,7 +151,23 @@ struct RailingEdit {
     height: f64,
 }
 
-fn valid_name(name: &str) -> Result<(), String> {
+pub(super) fn check_outline(points: &[DVec2]) -> Result<(), String> {
+    if !(3..=1000).contains(&points.len()) {
+        return Err("An outline needs 3 through 1000 corners".into());
+    }
+    if points.iter().enumerate().any(|(i, p)| {
+        !p.is_finite()
+            || p.abs().max_element() > 1e9
+            || points[..i].iter().any(|q| p.distance_squared(*q) < 1e-12)
+    }) || polygon::signed_area2(points).abs() < 1e-8
+        || polygon::self_intersects(points, true)
+    {
+        return Err("Give a simple polygon with distinct finite corners within ±1e9 m".into());
+    }
+    Ok(())
+}
+
+pub(super) fn valid_name(name: &str) -> Result<(), String> {
     if name.trim().is_empty() {
         Err("Name must not be empty".into())
     } else {
@@ -163,6 +179,8 @@ type Operation = fn(&mut CreaBimApp, Value) -> Result<ElementId, String>;
 
 pub(super) fn operation(command: &str) -> Option<Operation> {
     Some(match command {
+        "create_room" => |app, args| super::live_rooms::edit(&mut app.doc, args, true),
+        "update_room" => |app, args| super::live_rooms::edit(&mut app.doc, args, false),
         "create_slab" => |app, args| {
             app.live_create_slab(serde_json::from_value(args).map_err(|e| e.to_string())?)
         },
@@ -326,25 +344,8 @@ impl CreaBimApp {
         if self.doc.model().level(request.level_id).is_none() {
             return Err("Choose a level from live_inspect".into());
         }
-        if !(3..=1000).contains(&request.boundary.len()) {
-            return Err("A slab outline needs 3 through 1000 corners".into());
-        }
-        let points: Vec<_> = request
-            .boundary
-            .into_iter()
-            .map(DVec2::from_array)
-            .collect();
-        if points.iter().enumerate().any(|(i, p)| {
-            !p.is_finite()
-                || p.abs().max_element() > 1e9
-                || points[..i].iter().any(|q| p.distance_squared(*q) < 1e-12)
-        }) || polygon::signed_area2(&points).abs() < 1e-8
-            || polygon::self_intersects(&points, true)
-        {
-            return Err(
-                "Give a simple slab polygon with distinct finite corners within ±1e9 m".into(),
-            );
-        }
+        let points = request.boundary;
+        check_outline(&points)?;
         let name = request.name.as_deref().unwrap_or("Slab");
         valid_name(name)?;
         let thickness = request.thickness.unwrap_or(outline::NEW_SLAB_THICKNESS);
@@ -580,6 +581,88 @@ mod tests {
             assert!(error.contains("overlap"));
             assert_eq!(app.doc.model().revision(), revision);
         }
+    }
+
+    #[test]
+    fn live_room_outline_tags_and_edits_undo_together() {
+        let mut app = test_app();
+        let level = app.doc.model().levels().next().unwrap().0.id;
+        let count = app.doc.model().len();
+        let k = 80.;
+        let args = json!({"level_id":level, "name":"Study", "number":"A01", "height":2.6,
+            "boundary":[[k,k],[k,k+3.],[k+4.,k+3.],[k+4.,k]], "floor_finish":"Oak"});
+        let room = edit(&mut app, "create_room", args.clone());
+        let id = room.id;
+        let model = app.doc.model();
+        assert!(model
+            .iter()
+            .any(|e| matches!(&e.kind, ElementKind::Tag(t) if t.host == id)));
+        let doc = app.live_document_id.clone();
+        let rev = model.revision();
+        let by_id = json!({"element_id":id});
+        let m = app
+            .live_command("measure_room", by_id.clone(), Some(&doc), Some(rev))
+            .unwrap();
+        assert_eq!(m["area_m2"], 12.);
+        assert_eq!(m["perimeter_m"], 14.);
+        assert_eq!(m["height_m"], 2.6);
+        assert!(app
+            .live_command("create_room", args, Some(&doc), Some(rev))
+            .is_err());
+        for bad in [
+            by_id.clone(),
+            json!({"element_id":id, "height":0}),
+            json!({"element_id":id, "at":[-50,-50]}),
+            json!({"element_id":id, "boundary":[[0,0],[4,4],[4,0],[0,3]]}),
+        ] {
+            assert!(app
+                .live_command("update_room", bad, Some(&doc), Some(rev))
+                .is_err());
+        }
+        assert_eq!(app.doc.model().revision(), rev);
+        let updated = edit(
+            &mut app,
+            "update_room",
+            json!({"element_id":id, "name":"Office",
+            "auto_height":true, "boundary":[[30,30],[34,30],[34,31],[31,31],[31,34],[30,34]]}),
+        );
+        assert_eq!(updated.id, id);
+        assert!(
+            matches!(&updated.kind, ElementKind::Room(r) if r.number == "A01"
+            && r.floor_finish == "Oak" && r.height.is_none() && polygon::contains(&r.boundary,r.at))
+        );
+        assert_eq!(creabim_core::room::area(app.doc.model(), id), 7.);
+        assert!(app
+            .live_command("measure_room", by_id, Some(&doc), Some(rev))
+            .is_err());
+        assert!(app.doc.undo());
+        assert_eq!(app.doc.model().get(id), Some(&room));
+        assert!(app.doc.undo());
+        assert_eq!(app.doc.model().len(), count);
+    }
+
+    #[test]
+    fn live_room_measurement_follows_walls_and_deducts_shafts() {
+        let mut app = test_app();
+        app.load_model(creabim_core::starter::starter_house());
+        let model = app.doc.model();
+        let landing = model.iter().find(|e| e.name == "Landing").unwrap().id;
+        let level = model.levels().next().unwrap().0.id;
+        let rev = model.revision();
+        let doc = app.live_document_id.clone();
+        let mut measure = |args| {
+            app.live_command("measure_room", args, Some(&doc), Some(rev))
+                .unwrap()
+        };
+        let m = measure(json!({"element_id":landing}));
+        assert!(
+            (m["gross_area_m2"].as_f64().unwrap() - m["area_m2"].as_f64().unwrap() - 4.75).abs()
+                < 1e-8
+        );
+        let open = measure(json!({"level_id":level, "at":[-50,-50]}));
+        assert_eq!(open["enclosed"], false);
+        assert!(open["area_m2"].is_null() && open["perimeter_m"].is_null());
+        assert_eq!(app.doc.model().revision(), rev);
     }
 
     #[test]

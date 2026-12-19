@@ -73,6 +73,16 @@ Use IDs from `live_inspect` and the latest revision for each edit. Live edits us
 
 The wall uses the application's native editing and undo history. Save in CreaBIM before opening or creating another project. If the document changes, inspect again before editing. A stale revision is rejected. If a connection fails after sending a command, check the model in the app before retrying because the edit may already have completed.
 
+### Rooms, areas and perimeters
+
+Use the `document_id` and current `expected_revision` from `live_inspect(kind="Room")`. XY coordinates and heights are in metres.
+
+- `live_measure_room` takes an `element_id`, or a `level_id` and an interior point `at=[x,y]` to preview an enclosure without placing a room. It returns the outline, bounding element IDs, height, outer perimeter in metres, gross area and net floor area after shaft deductions in m². An unenclosed point or room has `enclosed=false` and null areas and perimeter.
+- `live_create_room` takes a `level_id` and either `at` to follow walls and separators or a fixed `boundary` of 3–1000 distinct XY corners. Omit the closing point. The room gets its next number unless supplied. Its plan tags are created in the same undo step.
+- `live_update_room` keeps the room ID and omitted properties. Set `at` to follow walls again or `boundary` to change the fixed outline. Both editing tools accept name, number, height, finishes, occupancy and department. Set `auto_height=true` on update to follow the ceiling or storey again.
+
+Area and perimeter follow the geometry. For example, a boundary of `[[0,0],[4,0],[4,3],[0,3]]` gives 12 m² gross and a 14 m perimeter. Measure with the returned room ID and revision after an edit.
+
 ### Doors, windows, slabs, stairs and railings
 
 - `live_create_door` and `live_create_window` take a host `wall_id`. Choose a door or window type from `live_inspect` and pass the center measured from the wall start. For explicit dimensions, pass `name`, `offset` to the near edge from the wall start, `width`, `height` and `sill`.
