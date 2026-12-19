@@ -18,8 +18,11 @@
 //! either side, its core running on to the other's core when both are
 //! layered. That leaves a [`Gap`] in the second wall.
 //!
-//! Ends don't have to coincide exactly: an end within a wall's thickness
-//! of where the centrelines cross still joins, so a wall nudged a little
+//! Walls are matched by their location lines, not their centrelines: two
+//! walls set off their lines (a location line offset) still join where
+//! the lines meet, the walls running on to each other however far apart
+//! they stand. Ends don't have to coincide exactly: an end within a
+//! wall's thickness of where the lines cross still joins, so a wall nudged a little
 //! keeps clean corners. Moving a wall also takes the walls joined to it
 //! along ([`follow`]), as in Revit: their ends stretch to stay joined.
 //!
@@ -613,6 +616,16 @@ struct Joinable<'a> {
     id: ElementId,
     wall: &'a Wall,
     core: Option<(f64, f64)>,
+    /// How far its location line lies from its centreline, left of the
+    /// way it runs positive: walls join where their location lines meet.
+    off: f64,
+}
+
+impl Joinable<'_> {
+    /// The point of the location line abreast of `p` on the centreline.
+    fn line_at(&self, p: DVec2) -> DVec2 {
+        p + self.wall.direction().perp() * self.off
+    }
 }
 
 /// Where the centrelines through `p` along `a` and through `q` along `b` cross.
@@ -643,6 +656,9 @@ fn meeting<'a>(
     d_in: DVec2,
 ) -> Vec<(&'a Joinable<'a>, DVec2)> {
     let w = me.wall;
+    // ends meet where their location lines do: the line is the reference,
+    // the wall is only set off it
+    let pr = me.line_at(p);
     let mut exact = vec![];
     let mut near = vec![];
     for o in walls
@@ -657,9 +673,10 @@ fn meeting<'a>(
                 continue;
             }
             let reach = w.thickness.max(o.wall.thickness);
-            if q.distance(p) < TOL {
+            let qr = o.line_at(q);
+            if qr.distance(pr) < TOL {
                 exact.push((o, d_out));
-            } else if ends_meet(p, d_in, q, d_out, reach) {
+            } else if ends_meet(pr, d_in, qr, d_out, reach) {
                 near.push((o, d_out));
             }
         }
@@ -708,6 +725,7 @@ fn joinables(model: &Model) -> Vec<Joinable<'_>> {
                 id: e.id,
                 wall: w,
                 core: assembly::assembly_of(model, e).map(|(_, a)| assembly::wall_core(a, w)),
+                off: crate::walls::location_offset(model, w),
             }),
             _ => None,
         })
@@ -730,6 +748,7 @@ pub fn plain_joins(walls: &[(ElementId, Wall)]) -> HashMap<ElementId, WallEnds> 
             id: *id,
             wall: w,
             core: None,
+            off: 0.0,
         })
         .collect();
     joins_among(&walls, &[])
@@ -763,8 +782,8 @@ fn joins_among(walls: &[Joinable], rules: &[JoinRule]) -> HashMap<ElementId, Wal
         b.bulge = 0.0;
         b.start = w.end - t1 * l;
         b.disallow_join = [true, w.disallow_join[1]];
-        owned.push((s, a, j.core));
-        owned.push((e, b, j.core));
+        owned.push((s, a, j.core, j.off));
+        owned.push((e, b, j.core, j.off));
         arcs.push((j.id, s, e, l));
     }
     let mut all: Vec<Joinable> = walls
@@ -774,12 +793,14 @@ fn joins_among(walls: &[Joinable], rules: &[JoinRule]) -> HashMap<ElementId, Wal
             id: j.id,
             wall: j.wall,
             core: j.core,
+            off: j.off,
         })
         .collect();
-    all.extend(owned.iter().map(|(id, w, core)| Joinable {
+    all.extend(owned.iter().map(|(id, w, core, off)| Joinable {
         id: *id,
         wall: w,
         core: *core,
+        off: *off,
     }));
     // a rule set for an arc holds for its stand-ins
     let mut rules2: Vec<JoinRule> = rules.to_vec();
@@ -824,8 +845,9 @@ fn joins_among(walls: &[Joinable], rules: &[JoinRule]) -> HashMap<ElementId, Wal
     out
 }
 
-/// A curved wall's end standing in as a straight wall: id, wall, core.
-type StandIn = (ElementId, Wall, Option<(f64, f64)>);
+/// A curved wall's end standing in as a straight wall: id, wall, core,
+/// location line offset.
+type StandIn = (ElementId, Wall, Option<(f64, f64)>, f64);
 
 fn joins_straight(walls: &[Joinable], rules: &[JoinRule]) -> HashMap<ElementId, WallEnds> {
     let mut out = HashMap::new();
@@ -934,9 +956,11 @@ fn joins_straight(walls: &[Joinable], rules: &[JoinRule]) -> HashMap<ElementId, 
                     .map(|(e, _)| e),
                 // three or more ends drawn to one point; ends only near
                 // each other are left as they are
-                _ if neighbours
-                    .iter()
-                    .all(|(o, _)| o.wall.start.distance(p).min(o.wall.end.distance(p)) < TOL) =>
+                _ if neighbours.iter().all(|(o, _)| {
+                    let pr = me.line_at(p);
+                    let (a, b) = (o.line_at(o.wall.start), o.line_at(o.wall.end));
+                    a.distance(pr).min(b.distance(pr)) < TOL
+                }) =>
                 {
                     node(walls, me, p, d_in, &neighbours)
                 }
@@ -1181,10 +1205,15 @@ fn tee(p: DVec2, d_in: DVec2, me: &Joinable, o: &Joinable) -> Option<((f64, f64,
     let (w, ow) = (me.wall, o.wall);
     let t = w.thickness / 2.0;
     let d = ow.direction();
-    let u = (p - ow.start).dot(d);
+    // where the end's location line meets the other's: the walls join
+    // when the lines do, however far off them the walls are set
+    let (pr, or) = (me.line_at(p), o.line_at(ow.start));
+    let u = (pr - or).dot(d);
+    let off_line = (pr - or).perp_dot(d).abs();
     let off = (p - ow.start).perp_dot(d).abs();
-    // an end short of the face, or through it, by up to its own thickness still joins
-    if u <= TOL || u >= ow.length() - TOL || off > ow.thickness / 2.0 + w.thickness + TOL {
+    // an end short of the other's line, or through it, by up to the two
+    // walls' thickness still joins
+    if u <= TOL || u >= ow.length() - TOL || off_line > ow.thickness / 2.0 + w.thickness + TOL {
         return None;
     }
     if d_in.perp_dot(d).abs() < 1e-6 {
@@ -1215,7 +1244,7 @@ fn tee(p: DVec2, d_in: DVec2, me: &Joinable, o: &Joinable) -> Option<((f64, f64,
         }
         _ => 0.0,
     };
-    Some(((left, right, core), off))
+    Some(((left, right, core), off_line))
 }
 
 /// The gap wall `o` leaves running through `me`, when the two cross: each

@@ -82,6 +82,36 @@ fn the_example_builds_a_small_house_with_sheets() {
 }
 
 #[test]
+fn a_location_line_offset_round_trips() {
+    let mut m = creabim_core::sample::sample_house();
+    let id = m
+        .iter()
+        .find(|e| matches!(e.kind, ElementKind::Wall(_)) && e.of_type.is_none())
+        .map(|e| e.id)
+        .unwrap();
+    let mut e = m.get(id).unwrap().clone();
+    if let ElementKind::Wall(w) = &mut e.kind {
+        w.location_offset = 0.05;
+    }
+    creabim_core::Transaction::new("Offset")
+        .replace(m.get(id).unwrap().clone(), e)
+        .apply(&mut m)
+        .unwrap();
+    let text = round_trips(&m);
+    assert!(text.contains("\"location_offset\": 0.05"), "{text}");
+    let again = build(&text);
+    let offsets: Vec<f64> = again
+        .iter()
+        .filter_map(|e| match &e.kind {
+            ElementKind::Wall(w) => Some(w.location_offset),
+            _ => None,
+        })
+        .filter(|o| *o != 0.0)
+        .collect();
+    assert_eq!(offsets, vec![0.05]);
+}
+
+#[test]
 fn a_placed_symbol_round_trips() {
     // MU84: placed symbols were left out of the format
     let mut doc = creabim_core::Document::from_model(build(&read("examples/small-house.json")));

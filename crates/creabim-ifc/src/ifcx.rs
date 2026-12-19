@@ -1156,6 +1156,7 @@ impl Builder {
                             assembly: None,
                             flip: false,
                             location: Default::default(),
+                            location_offset: 0.0,
                             top: Default::default(),
                             disallow_join: [false; 2],
                             attach_top: vec![],

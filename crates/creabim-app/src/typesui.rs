@@ -443,6 +443,13 @@ pub(super) fn type_fields(ui: &mut egui::Ui, model: &Model, t: &mut ElementType)
                             }
                         }
                     });
+                if crate::props::row(ui, "Line offset", |ui| {
+                    crate::props::fill(ui, crate::units::drag(&mut w.location_offset).range(-5.0..=5.0))
+                        .on_hover_text("How far the location line lies past the line chosen above, toward the exterior face (negative: toward the interior)")
+                        .changed()
+                }) {
+                    label = "Type location line";
+                }
             }
             crate::props::flow(ui, |ui| {
                 let mut own = w.height.is_some();
@@ -767,6 +774,7 @@ impl CreaBimApp {
                     TypeParams::Wall(w) => {
                         self.plan.wall_thickness = w.thickness;
                         self.plan.wall_location = w.location;
+                        self.plan.wall_location_offset = w.location_offset;
                     }
                     TypeParams::Column(c) => self.plan.members.column = c.profile,
                     TypeParams::Beam(b) => {

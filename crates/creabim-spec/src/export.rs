@@ -894,6 +894,7 @@ fn element_type(e: &Element, id: &str, t: &core::ElementType, ids: &Ids) -> f::T
         material: ids.of(t.material()),
         location: None,
         boundary: None,
+        location_offset: None,
         height: None,
         width: None,
         sill: None,
@@ -908,6 +909,7 @@ fn element_type(e: &Element, id: &str, t: &core::ElementType, ids: &Ids) -> f::T
             out.assembly = ids.of(w.assembly);
             out.location = (!w.location.is_centre()).then(|| location(w.location));
             out.boundary = boundary(w.location);
+            out.location_offset = (w.location_offset != 0.0).then_some(w.location_offset);
             out.height = w.height;
             out.screen = w.screen.as_ref().map(|s| f::Screen {
                 unit: s.unit,
@@ -1008,6 +1010,8 @@ fn wall(model: &Model, e: &Element, id: &str, w: &core::Wall, ids: &Ids) -> f::W
         location: (own(e, Param::Location) && !(w.location.is_centre() && !typed))
             .then(|| location(w.location)),
         boundary: boundary(w.location).filter(|_| own(e, Param::Location)),
+        location_offset: (own(e, Param::Location) && (w.location_offset != 0.0 || typed))
+            .then_some(w.location_offset),
         flip: w.flip,
         attach_top: w.attach_top.iter().filter_map(|a| ids.get(*a)).collect(),
     }
