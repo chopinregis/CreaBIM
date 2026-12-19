@@ -83,6 +83,15 @@ The wall uses the application's native editing and undo history. Save in CreaBIM
 
 Each command uses the active modeling pane's phase and expects the current document ID and revision. Coordinates and sizes are in metres.
 
+### Schedules, quantities and material costs
+
+Both reports read the open model, including unsaved changes. Pass the `document_id` and `revision` from `live_inspect` as `document_id` and `expected_revision`. Pages start at `offset=0` with `limit=50` (1–200). The `matched_count` and totals cover the entire result. If the revision changes, inspect again and restart at the first page.
+
+- `live_get_schedule` takes a `category` of `Doors`, `Windows`, `Walls`, `Slabs`, `Structure`, `Furniture`, `Fixtures`, `Rooms`, `Materials`, `Drainage`, `Stairs` or `Parking`. Use `by_type=true` for native grouping where supported. It groups `Materials` by level. Read each row's formatted `cells` against `columns`. A row's `id` can refer to an element, type or level, or be null. Headings have `group=true`. The row count includes headings and can differ from the schedule's `listed` count.
+- `live_get_quantities` returns unrounded quantities by material. Optionally filter by `level_id`, `material_id` or both. Each entry in `materials` gives `area_m2`, `volume_m3`, `length_m`, distinct element `count`, `rate` and `cost`. Unassigned materials share one row with a null ID. The rate's `amount` uses the project's currency and its `per` is `Area`, `Volume`, `Length` or `Each`.
+
+Use `priced_cost` once across pages. It sums only the priced rows and is null when none have rates. If `unpriced_count` is positive, report the missing prices alongside any subtotal. A rate of zero counts as priced.
+
 ## Test
 
 ```sh
