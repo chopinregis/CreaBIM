@@ -256,6 +256,7 @@ fn main() -> ExitCode {
                 .unwrap_or_else(|| "CreaBIM Project".into());
             let mut opts = ExportOptions::for_model(&m, &name);
             opts.timestamp = creabim_core::project::now_iso();
+            opts.written_to(out);
             std::fs::write(out, export_ifc4(&m, &opts)).map_err(|e| e.to_string())
         }),
         ["plan", input, level, out] => load(input).and_then(|m| {

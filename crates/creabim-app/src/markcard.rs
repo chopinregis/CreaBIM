@@ -295,6 +295,7 @@ impl CreaBimApp {
                 };
                 let mut opts = creabim_ifc::ExportOptions::for_model(&model, &label);
                 opts.timestamp = creabim_core::project::now_iso();
+                opts.written_to(&out);
                 opts.body = match self.shell.settings.ifc_body.as_str() {
                     "joined" => creabim_ifc::IfcBody::Joined,
                     "layers" => creabim_ifc::IfcBody::Layers,

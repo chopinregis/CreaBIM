@@ -15,6 +15,9 @@ pub struct ExportOptions {
     pub timestamp: String,
     /// How walls, slabs and roofs go out (MU20).
     pub body: IfcBody,
+    /// The name of the file written, for the header's FILE_NAME
+    /// ("House.ifc"); empty, the project's name with ".ifc".
+    pub file_name: String,
 }
 
 /// How walls, slabs and roofs are written (MU20). Everything else is the
@@ -41,6 +44,7 @@ impl Default for ExportOptions {
             building_name: "Building".into(),
             timestamp: "2026-01-01T00:00:00".into(),
             body: IfcBody::Modelled,
+            file_name: String::new(),
         }
     }
 }
@@ -65,6 +69,25 @@ impl ExportOptions {
             site_name: or(&p.site_name, "Site"),
             building_name: or(&p.building_name, "Building"),
             ..Default::default()
+        }
+    }
+
+    /// Name the header after the file written at `path`: its own name,
+    /// folders left out, so a project called "My Project" saved over
+    /// House.ifc says House.ifc.
+    pub fn written_to(&mut self, path: &str) {
+        self.file_name = std::path::Path::new(path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+    }
+
+    /// The name the header's FILE_NAME gives.
+    pub fn header_file_name(&self) -> String {
+        if self.file_name.trim().is_empty() {
+            format!("{}.ifc", self.project_name)
+        } else {
+            self.file_name.clone()
         }
     }
 }
@@ -1871,7 +1894,7 @@ pub fn export_ifc4_with(
         "FILE_DESCRIPTION(('ViewDefinition [DesignTransferView]'),'2;1');\n\
          FILE_NAME({},{},(''),(''),{},{},'');\n\
          FILE_SCHEMA(('IFC4'));\n",
-        string(&format!("{}.ifc", opts.project_name)),
+        string(&opts.header_file_name()),
         string(&opts.timestamp),
         string(concat!("CreaBIM ", env!("CARGO_PKG_VERSION"))),
         string("CreaBIM"),
@@ -3324,6 +3347,34 @@ mod project_tests {
         assert_eq!(o.project_name, "Maple Lane House");
         assert_eq!(o.site_name, "Plot 4");
         assert_eq!(o.building_name, "House");
+    }
+
+    #[test]
+    fn the_header_names_the_file_written() {
+        let model = creabim_core::Model::new();
+        let header = |o: &ExportOptions| {
+            let ifc = export_ifc4(&model, o);
+            let line = ifc.lines().find(|l| l.starts_with("FILE_NAME(")).unwrap();
+            line.to_string()
+        };
+        let mut o = ExportOptions {
+            project_name: "My Project".into(),
+            ..Default::default()
+        };
+        // no file given: the project's name, as before
+        assert!(header(&o).starts_with("FILE_NAME('My Project.ifc',"));
+        // saved over House.ifc: the header says House.ifc, the project
+        // keeps its own name
+        o.written_to("C:/repo/_Model/House.ifc");
+        assert_eq!(o.file_name, "House.ifc");
+        assert!(
+            header(&o).starts_with("FILE_NAME('House.ifc',"),
+            "{}",
+            header(&o)
+        );
+        assert!(export_ifc4(&model, &o).contains("'My Project'"));
+        o.written_to("relative.ifc");
+        assert_eq!(o.header_file_name(), "relative.ifc");
     }
 
     #[test]
