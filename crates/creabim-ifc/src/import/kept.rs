@@ -15,7 +15,7 @@
 
 use crate::step_read::{Entity, StepFile, Value};
 use creabim_core::ifcdata::{KeptEntity, KeptRel};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Relationships kept.
 const RELS: &[&str] = &[
@@ -98,6 +98,10 @@ struct Keeper<'a> {
     roots: Vec<u64>,
     /// The file's units, its numbers kept in metres (#169).
     scales: super::measure::Scales,
+    /// The file's materials CreaBIM made a material of, by entity id: the
+    /// GlobalId of the CreaBIM material, so a kept record refers to it
+    /// and follows a rename (#175).
+    materials: &'a HashMap<u64, String>,
 }
 
 impl Keeper<'_> {
@@ -120,6 +124,12 @@ impl Keeper<'_> {
                     }
                     .into(),
                 )
+            }
+            // a material CreaBIM made its own is that one, renamed or not
+            "IFCMATERIAL" => {
+                if let Some(g) = self.materials.get(&id) {
+                    return Some(format!("@{g}"));
+                }
             }
             _ => {}
         }
@@ -237,6 +247,19 @@ pub fn read_in(
     groups: &HashSet<String>,
     scales: super::measure::Scales,
 ) -> (Vec<KeptEntity>, Vec<KeptRel>, Counts) {
+    read_in_tied(file, model, groups, scales, &HashMap::new())
+}
+
+/// [`read_in`], the file's materials CreaBIM made its own (`materials`:
+/// entity id to the CreaBIM material's GlobalId) referred to as those,
+/// so what is kept follows a rename (#175).
+pub fn read_in_tied(
+    file: &StepFile,
+    model: &HashSet<String>,
+    groups: &HashSet<String>,
+    scales: super::measure::Scales,
+    materials: &HashMap<u64, String>,
+) -> (Vec<KeptEntity>, Vec<KeptRel>, Counts) {
     let schema = file
         .schemas
         .first()
@@ -251,6 +274,7 @@ pub fn read_in(
         seen: HashSet::new(),
         roots: Vec::new(),
         scales,
+        materials,
     };
     let mut ids: Vec<u64> = file.entities.keys().copied().collect();
     ids.sort_unstable();

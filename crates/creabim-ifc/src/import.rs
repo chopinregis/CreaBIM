@@ -118,6 +118,17 @@ pub fn import_ifc_with(
     }
     imp.run();
     tick(imp.total, imp.total, "Making the project");
+    // each of the file's materials CreaBIM made a material of, by entity
+    // id, so what is kept refers to that material and follows a rename
+    // (#175)
+    let tied: Vec<(u64, ElementId)> = imp
+        .ids("IFCMATERIAL")
+        .iter()
+        .filter_map(|&id| {
+            let name = file.get(id)?.arg(0).as_str()?.trim();
+            imp.materials.get(name).map(|&m| (id, m))
+        })
+        .collect();
     let mut elements = std::mem::take(&mut imp.out);
     read_tags(&file, &mut elements);
     read_phases(&file, &mut elements);
@@ -188,7 +199,13 @@ pub fn import_ifc_with(
         .iter()
         .filter_map(|g| g.ifc.as_ref().map(|i| i.guid.clone()))
         .collect();
-    let (entities, rels, structure) = kept::read_in(&file, &in_model, &own_groups, scales);
+    let tied: HashMap<u64, String> = tied
+        .into_iter()
+        .map(|(id, m)| (id, m.ifc_guid()))
+        .filter(|(_, g)| in_model.contains(g))
+        .collect();
+    let (entities, rels, structure) =
+        kept::read_in_tied(&file, &in_model, &own_groups, scales, &tied);
     data.kept = entities;
     data.rels = rels;
     for (class, key) in [

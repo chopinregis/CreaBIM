@@ -151,3 +151,59 @@ fn creabims_quantities_and_options_go_out() {
     };
     assert_eq!(gid(&out), gid(&again));
 }
+
+/// CreaBIM #175: a material the file associates directly with what
+/// CreaBIM keeps as a mesh is the CreaBIM material made from it. Renamed
+/// in CreaBIM, the mesh's link goes with the new name, and the old name
+/// is not written again as a second material.
+#[test]
+fn a_renamed_material_reaches_what_kept_its_link() {
+    for name in ["bench/carried-data.ifc", "thirdparty/web-ifc-example.ifc"] {
+        let src = fixture(name);
+        let m = import_ifc(&src).unwrap().model;
+        let mats: Vec<creabim_core::Element> = m
+            .iter()
+            .filter(|e| matches!(e.kind, creabim_core::ElementKind::Material(_)))
+            .cloned()
+            .collect();
+        assert!(!mats.is_empty(), "{name}: has materials");
+        let mut tx = creabim_core::Transaction::new("Rename");
+        for e in &mats {
+            let mut after = e.clone();
+            after.name = format!("{} RENAMED", e.name);
+            tx = tx.replace(e.clone(), after);
+        }
+        let mut doc = creabim_core::Document::from_model(m);
+        doc.commit(tx).unwrap();
+        let out = export_ifc4(doc.model(), &ExportOptions::default());
+        let f = parse(&out).unwrap();
+        let written: Vec<String> = f
+            .entities
+            .values()
+            .filter(|e| e.is("IFCMATERIAL"))
+            .filter_map(|e| e.arg(0).as_str().map(str::to_string))
+            .collect();
+        for e in &mats {
+            assert!(
+                !written.contains(&e.name),
+                "{name}: the old name {:?} went out again: {written:?}",
+                e.name
+            );
+        }
+        let mut names = written.clone();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), written.len(), "{name}: one record a name");
+        // and every material association still names a material
+        for e in f
+            .entities
+            .values()
+            .filter(|e| e.is("IFCRELASSOCIATESMATERIAL"))
+        {
+            assert!(
+                e.arg(5).as_ref().is_some(),
+                "{name}: an association lost its material"
+            );
+        }
+    }
+}

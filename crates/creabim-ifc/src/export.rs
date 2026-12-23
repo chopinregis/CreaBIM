@@ -1850,7 +1850,7 @@ pub fn export_ifc4_with(
     write_kept(&mut c, model);
     // the relationships and objects kept from that file: types, assemblies,
     // openings, materials, drawings and documents CreaBIM doesn't model
-    crate::export_kept::write(
+    crate::export_kept::write_tied(
         &mut c.w,
         model,
         &crate::export_kept::Anchors {
@@ -1862,6 +1862,7 @@ pub fn export_ifc4_with(
             axis: c.axis,
             plan: c.footprint,
         },
+        &material_refs,
     );
 
     tick(total, total, "Writing the file");
