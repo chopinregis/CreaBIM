@@ -390,9 +390,15 @@ fn a_types_class_and_values_come_back_as_the_file_wrote_them() {
             .to_string()
     };
     let first = import_ifc(&src).unwrap();
+    // this line has no pile or ramp kind, so both are carried and listed
+    let mut kept = creabim_core::ifcdata::kept_types(first.model.ifc_data());
+    kept.sort();
     assert_eq!(
-        creabim_core::ifcdata::kept_types(first.model.ifc_data()),
-        vec![("RAMP-A".to_string(), "IFCRAMPTYPE".to_string())]
+        kept,
+        vec![
+            ("P1".to_string(), "IFCPILETYPE".to_string()),
+            ("RAMP-A".to_string(), "IFCRAMPTYPE".to_string())
+        ]
     );
     let once = export_ifc4(&first.model, &ExportOptions::default());
     let twice = export_ifc4(&import_ifc(&once).unwrap().model, &ExportOptions::default());
