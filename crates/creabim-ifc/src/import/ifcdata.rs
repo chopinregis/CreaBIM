@@ -136,10 +136,12 @@ pub fn read_in(file: &StepFile, model: &Model, scales: super::measure::Scales) -
         .collect();
     // a type that came in: its settings as they came, so the export
     // knows whether it was edited since (#171)
-    let prints: std::collections::HashMap<String, String> = model
+    let prints: std::collections::HashMap<String, (String, String)> = model
         .iter()
         .filter_map(|e| match &e.kind {
-            creabim_core::ElementKind::ElementType(t) => Some((e.id.ifc_guid(), type_print(t))),
+            creabim_core::ElementKind::ElementType(t) => {
+                Some((e.id.ifc_guid(), (type_print(t), shape_print(t))))
+            }
             _ => None,
         })
         .collect();
@@ -152,11 +154,17 @@ pub fn read_in(file: &StepFile, model: &Model, scales: super::measure::Scales) -
             continue;
         };
         if c.ends_with("TYPE") {
-            if let Some(p) = prints.get(g) {
+            if let Some((p, s)) = prints.get(g) {
                 let r = data.by_guid.entry(g.to_string()).or_default();
                 r.attrs = type_values(e);
+                // its shapes, as kept entities (import::kept keeps them)
+                let maps: Vec<String> = e.arg(6).refs().map(|m| format!("#{m}")).collect();
+                if !maps.is_empty() {
+                    r.attrs.insert("@6".into(), format!("({})", maps.join(",")));
+                }
                 r.class = Some(e.class.clone());
                 r.type_print = Some(p.clone());
+                r.shape_print = Some(s.clone());
             }
             continue;
         }
@@ -236,7 +244,17 @@ pub fn type_values(e: &Entity) -> BTreeMap<String, String> {
 /// export compares it with the one taken on import to know whether the
 /// type was edited since (#171).
 pub fn type_print(t: &creabim_core::ElementType) -> String {
-    let text = serde_json::to_string(t).unwrap_or_default();
+    print_of(&serde_json::to_string(t).unwrap_or_default())
+}
+
+/// A print of what shapes a type: its settings, without its name,
+/// description or ratings. Changed, the file's shapes and profile set no
+/// longer fit it (#171).
+pub fn shape_print(t: &creabim_core::ElementType) -> String {
+    print_of(&serde_json::to_string(&t.params).unwrap_or_default())
+}
+
+fn print_of(text: &str) -> String {
     // FNV-1a, 64 bits: stable from build to build, unlike std's hasher
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in text.bytes() {

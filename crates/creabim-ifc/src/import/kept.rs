@@ -327,6 +327,19 @@ pub fn read_in_tied(
             }
         }
     }
+    // the shapes of the model's types (their RepresentationMaps), kept to
+    // go back on them while what shapes them is as it came (#171)
+    for &id in &ids {
+        let e = &file.entities[&id];
+        let model_type = e.class.ends_with("TYPE")
+            && !e.class.starts_with("IFCREL")
+            && guid_of(e).is_some_and(|g| model.contains(g));
+        if model_type {
+            for m in e.arg(6).refs() {
+                k.keep(m);
+            }
+        }
+    }
     let kept_object = |k: &Keeper, t: &str| {
         t.starts_with('#')
             && k.kept

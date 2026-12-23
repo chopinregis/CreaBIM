@@ -1850,7 +1850,7 @@ pub fn export_ifc4_with(
     write_kept(&mut c, model);
     // the relationships and objects kept from that file: types, assemblies,
     // openings, materials, drawings and documents CreaBIM doesn't model
-    crate::export_kept::write_tied(
+    crate::export_kept::write_tied_shaped(
         &mut c.w,
         model,
         &crate::export_kept::Anchors {
@@ -1863,6 +1863,7 @@ pub fn export_ifc4_with(
             plan: c.footprint,
         },
         &material_refs,
+        &types_shaped_as_came(model),
     );
 
     tick(total, total, "Writing the file");
@@ -2820,6 +2821,23 @@ fn fill_type_values(c: &mut Ctx, obj: Ref, rec: &creabim_core::ifcdata::Record, 
 /// of the same name on an object already (a common set carrying the
 /// phase's Status), its values stand (the model is the newer word) and the
 /// file's other properties are added to it.
+/// The types read from a file whose shape is as it came in, by GlobalId:
+/// their shapes and profile set go back as the file wrote them (#171).
+fn types_shaped_as_came(model: &Model) -> std::collections::HashSet<String> {
+    let data = model.ifc_data();
+    model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            ElementKind::ElementType(t) => {
+                let g = e.id.ifc_guid();
+                let came = data.get(&g)?.shape_print.as_deref()?;
+                (came == crate::import::ifcdata::shape_print(t)).then_some(g)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 fn write_kept(c: &mut Ctx, model: &Model) {
     use creabim_core::ifcdata::{ClassRef, Pset};
     let data = model.ifc_data();

@@ -88,6 +88,13 @@ pub struct Record {
     /// values stand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub type_print: Option<String>,
+    /// For a type read from a file: a print of what shapes it (its
+    /// settings, not its name or description) as it came in. While that
+    /// still matches, the type's shapes (`@6`, its RepresentationMaps, as
+    /// kept entities) and its profile set go back as the file wrote them
+    /// (CreaBIM #171).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape_print: Option<String>,
 }
 
 impl Record {
@@ -394,9 +401,7 @@ pub fn kept_types(data: &IfcData) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = data
         .kept
         .iter()
-        .filter(|e| {
-            e.guid.is_some() && e.class.ends_with("TYPE") && !e.class.starts_with("IFCREL")
-        })
+        .filter(|e| e.guid.is_some() && e.class.ends_with("TYPE") && !e.class.starts_with("IFCREL"))
         .map(|e| {
             let name = split_top(&e.args)
                 .get(2)

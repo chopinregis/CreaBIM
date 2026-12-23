@@ -437,3 +437,129 @@ fn a_types_class_and_values_come_back_as_the_file_wrote_them() {
     assert!(edited.contains(",'T1',"), "{edited}");
     assert!(!edited.contains(".NOTDEFINED.,.NOTDEFINED."), "{edited}");
 }
+
+/// A type's shapes (its RepresentationMaps) and its profile set go back
+/// as the file wrote them while what shapes it is as it came; changed,
+/// they no longer fit it and are left out (CreaBIM #171).
+#[test]
+fn a_types_shapes_and_profile_set_come_back_while_its_shape_is_as_it_came() {
+    use creabim_core::{ElementKind, TypeParams};
+    let base = fixture("bench/carried-data.ifc");
+    let more = "#9010=IFCCARTESIANPOINT((0.,0.,0.));\n\
+#9011=IFCAXIS2PLACEMENT3D(#9010,$,$);\n\
+#9012=IFCDIRECTION((0.,0.,1.));\n\
+#9013=IFCRECTANGLEPROFILEDEF(.AREA.,'leaf',$,0.9,0.05);\n\
+#9014=IFCEXTRUDEDAREASOLID(#9013,#9011,#9012,2.1);\n\
+#9015=IFCSHAPEREPRESENTATION(#9,'Body','SweptSolid',(#9014));\n\
+#9016=IFCREPRESENTATIONMAP(#9011,#9015);\n\
+#9001=IFCDOORTYPE('2CreaBIMTestDoorType01',$,'DT01',$,$,$,(#9016),$,$,.NOTDEFINED.,.NOTDEFINED.,$,$);\n\
+#9020=IFCMATERIAL('Steel',$,$);\n\
+#9021=IFCRECTANGLEPROFILEDEF(.AREA.,'200x200',$,0.2,0.2);\n\
+#9022=IFCMATERIALPROFILE('C200',$,#9020,#9021,$,$);\n\
+#9023=IFCMATERIALPROFILESET('C200 set',$,(#9022),$);\n\
+#9024=IFCCOLUMNTYPE('1CreaBIMTestColumnTy01',$,'C1',$,$,$,$,$,$,.NOTDEFINED.);\n\
+#9025=IFCRELASSOCIATESMATERIAL('0CreaBIMTestMaterial01',$,$,$,(#9024),#9023);\n";
+    let at = base.rfind("ENDSEC;").unwrap();
+    let src = format!("{}{more}{}", &base[..at], &base[at..]);
+    // the type of this class and name in a written file
+    let type_of = |f: &creabim_ifc::step_read::StepFile, class: &str, name: &str| -> u64 {
+        *f.entities
+            .iter()
+            .find(|(_, e)| e.class == class && e.arg(2).as_str() == Some(name))
+            .unwrap_or_else(|| panic!("no {class} {name}"))
+            .0
+    };
+    // the classes of what a type's materials are, one per association
+    let materials_of = |f: &creabim_ifc::step_read::StepFile, t: u64| -> Vec<String> {
+        let mut v: Vec<String> = f
+            .entities
+            .values()
+            .filter(|e| e.class == "IFCRELASSOCIATESMATERIAL" && e.arg(4).refs().any(|r| r == t))
+            .filter_map(|e| f.get(e.arg(5).as_ref()?).map(|m| m.class.clone()))
+            .collect();
+        v.sort();
+        v
+    };
+    let first = import_ifc(&src).unwrap();
+    let once = export_ifc4(&first.model, &ExportOptions::default());
+    let twice = export_ifc4(&import_ifc(&once).unwrap().model, &ExportOptions::default());
+    for out in [&once, &twice] {
+        let f = parse(out).unwrap();
+        let door = f.get(type_of(&f, "IFCDOORTYPE", "DT01")).unwrap();
+        let maps: Vec<u64> = door.arg(6).refs().collect();
+        assert_eq!(maps.len(), 1, "the door type's shape went missing");
+        let map = f.get(maps[0]).unwrap();
+        assert_eq!(map.class, "IFCREPRESENTATIONMAP");
+        let rep = f.get(map.arg(1).as_ref().unwrap()).unwrap();
+        assert_eq!(rep.arg(2).as_str(), Some("SweptSolid"));
+        // read back, the door type stays one door type, not an object too
+        let doors = f
+            .entities
+            .values()
+            .filter(|e| e.class == "IFCDOORTYPE")
+            .count();
+        assert_eq!(doors, 1, "the door type came back twice");
+        let column = type_of(&f, "IFCCOLUMNTYPE", "C1");
+        assert_eq!(materials_of(&f, column), vec!["IFCMATERIALPROFILESET"]);
+        assert!(out.contains("IFCMATERIALPROFILESET('C200 set',"));
+    }
+    // a description edited: the shape still fits, and stays
+    let m = first.model;
+    let find = |m: &creabim_core::Model, name: &str| {
+        m.iter()
+            .find(|e| e.name == name && matches!(e.kind, ElementKind::ElementType(_)))
+            .unwrap()
+            .clone()
+    };
+    let edit = |m: creabim_core::Model, name: &str, f: &dyn Fn(&mut creabim_core::ElementType)| {
+        let before = find(&m, name);
+        let mut after = before.clone();
+        if let ElementKind::ElementType(t) = &mut after.kind {
+            f(t);
+        }
+        let mut doc = creabim_core::Document::from_model(m);
+        doc.commit(creabim_core::Transaction::new("Edit").replace(before, after))
+            .unwrap();
+        doc.model().clone()
+    };
+    let named = edit(m.clone(), "DT01", &|t| t.description = "edited here".into());
+    let named = edit(named, "C1", &|t| t.description = "edited too".into());
+    let out = export_ifc4(&named, &ExportOptions::default());
+    let f = parse(&out).unwrap();
+    let door = f.get(type_of(&f, "IFCDOORTYPE", "DT01")).unwrap();
+    assert_eq!(
+        door.arg(6).refs().count(),
+        1,
+        "renamed, the door lost its shape"
+    );
+    assert_eq!(
+        materials_of(&f, type_of(&f, "IFCCOLUMNTYPE", "C1")),
+        vec!["IFCMATERIALPROFILESET"]
+    );
+    // made wider, or of no material: the file's shape and profile no
+    // longer fit, and CreaBIM's own word stands
+    let reshaped = edit(m, "DT01", &|t| {
+        if let TypeParams::Door(o) = &mut t.params {
+            o.width += 0.1;
+        }
+    });
+    let reshaped = edit(reshaped, "C1", &|t| {
+        if let TypeParams::Column(c) = &mut t.params {
+            c.material = None;
+        }
+    });
+    let out = export_ifc4(&reshaped, &ExportOptions::default());
+    let f = parse(&out).unwrap();
+    let door = f.get(type_of(&f, "IFCDOORTYPE", "DT01")).unwrap();
+    assert_eq!(
+        door.arg(6).refs().count(),
+        0,
+        "the old shape went on a wider door"
+    );
+    assert!(
+        materials_of(&f, type_of(&f, "IFCCOLUMNTYPE", "C1")).is_empty(),
+        "the old profile set went on a changed column type"
+    );
+    // (CreaBIM's own material keeps the set's name)
+    assert!(!out.contains("IFCMATERIALPROFILESET('C200 set'"));
+}
