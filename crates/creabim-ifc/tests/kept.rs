@@ -569,3 +569,129 @@ fn a_types_shapes_and_profile_set_come_back_while_its_shape_is_as_it_came() {
     // (CreaBIM's own material keeps the set's name)
     assert!(!out.contains("IFCMATERIALPROFILESET('C200 set'"));
 }
+
+/// The bench file with `more` records added.
+fn bench_with(more: &str) -> String {
+    let base = fixture("bench/carried-data.ifc");
+    let at = base.rfind("ENDSEC;").unwrap();
+    format!("{}{more}{}", &base[..at], &base[at..])
+}
+
+/// A door type of this GlobalId whose shape is one drawn line, its records
+/// numbered from `n`.
+fn drawn_door_type(n: u64, guid: &str, name: &str) -> String {
+    format!(
+        "#{n}=IFCCARTESIANPOINT((0.,0.,0.));\n\
+#{}=IFCAXIS2PLACEMENT3D(#{n},$,$);\n\
+#{}=IFCCARTESIANPOINTLIST2D(((0.,0.),(900.,0.),(900.,{n}.)));\n\
+#{}=IFCINDEXEDPOLYCURVE(#{},(IFCLINEINDEX((1,2,3,1))),$);\n\
+#{}=IFCSHAPEREPRESENTATION(#9,'Body','Curve2D',(#{}));\n\
+#{}=IFCREPRESENTATIONMAP(#{},#{});\n\
+#{}=IFCDOORTYPE('{guid}',$,'{name}',$,$,$,(#{}),$,$,.NOTDEFINED.,.NOTDEFINED.,$,$);\n",
+        n + 1,
+        n + 2,
+        n + 3,
+        n + 2,
+        n + 4,
+        n + 3,
+        n + 5,
+        n + 1,
+        n + 4,
+        n + 6,
+        n + 5,
+    )
+}
+
+/// The numbers of a curve's line stay a list in their own brackets, as IFC
+/// writes them: without, a checker calls the file invalid (#171).
+#[test]
+fn a_drawn_types_line_keeps_its_brackets() {
+    let src = bench_with(&drawn_door_type(9001, "2CreaBIMTestDoorType01", "DT01"));
+    let once = export_ifc4(&import_ifc(&src).unwrap().model, &ExportOptions::default());
+    let twice = export_ifc4(&import_ifc(&once).unwrap().model, &ExportOptions::default());
+    for out in [&once, &twice] {
+        assert!(out.contains("(IFCLINEINDEX((1,2,3,1)))"), "brackets lost");
+    }
+}
+
+/// A type CreaBIM has no kind for keeps its material: nothing uses it, but
+/// it goes back with what the file gave it (#171).
+#[test]
+fn a_type_of_no_kind_keeps_its_material() {
+    let src = bench_with(
+        "#9001=IFCRAMPTYPE('2CreaBIMTestRampType01',$,'RAMP-A',$,$,$,$,$,$,.NOTDEFINED.);\n\
+#9002=IFCMATERIAL('Ramp concrete',$,$);\n\
+#9003=IFCMATERIALLAYER(#9002,200.,$,$,$,$,$);\n\
+#9004=IFCMATERIALLAYERSET((#9003),'Ramp set',$);\n\
+#9005=IFCRELASSOCIATESMATERIAL('0CreaBIMTestMaterial01',$,$,$,(#9001),#9004);\n",
+    );
+    let once = export_ifc4(&import_ifc(&src).unwrap().model, &ExportOptions::default());
+    let twice = export_ifc4(&import_ifc(&once).unwrap().model, &ExportOptions::default());
+    for out in [&once, &twice] {
+        let f = parse(out).unwrap();
+        let ramps: Vec<u64> = f
+            .entities
+            .iter()
+            .filter(|(_, e)| e.class == "IFCRAMPTYPE")
+            .map(|(id, _)| *id)
+            .collect();
+        assert_eq!(ramps.len(), 1, "one ramp type");
+        let sets: Vec<_> = f
+            .entities
+            .values()
+            .filter(|e| e.class == "IFCRELASSOCIATESMATERIAL")
+            .filter(|e| e.arg(4).refs().any(|r| r == ramps[0]))
+            .filter_map(|e| f.get(e.arg(5).as_ref()?))
+            .collect();
+        assert_eq!(sets.len(), 1, "the ramp type's material went missing");
+        assert_eq!(sets[0].class, "IFCMATERIALLAYERSET");
+        assert_eq!(sets[0].arg(1).as_str(), Some("Ramp set"));
+        let layer = f.get(sets[0].arg(0).refs().next().unwrap()).unwrap();
+        assert!((layer.arg(1).as_f64().unwrap() - 200.0).abs() < 1e-6);
+        let material = f.get(layer.arg(0).as_ref().unwrap()).unwrap();
+        assert_eq!(material.arg(0).as_str(), Some("Ramp concrete"));
+    }
+}
+
+/// A file read and written with no edits is the same file every time, its
+/// records in the same order, so a comparison shows only real changes.
+#[test]
+fn a_file_goes_out_in_the_same_order_every_time() {
+    let guids = [
+        "2CreaBIMTestDoorType01",
+        "1CreaBIMTestDoorType01",
+        "3CreaBIMTestDoorType01",
+        "0CreaBIMTestDoorType01",
+    ];
+    let mut more = String::new();
+    for (i, g) in guids.iter().enumerate() {
+        more += &drawn_door_type(9001 + 10 * i as u64, g, &format!("DT0{i}"));
+    }
+    // and four property sets on one wall, each given on its own
+    for i in 0..4 {
+        let n = 9101 + 10 * i;
+        more += &format!(
+            "#{n}=IFCPROPERTYSINGLEVALUE('P{i}',$,IFCLABEL('v'),$);\n\
+#{}=IFCPROPERTYSET('0SetsInOrder000000000{i}',$,'Own_{i}',$,(#{n}));\n\
+#{}=IFCRELDEFINESBYPROPERTIES('0RelsInOrder000000000{i}',$,$,$,(#40),#{});\n",
+            n + 1,
+            n + 2,
+            n + 1
+        );
+    }
+    let src = bench_with(&more);
+    let write = || {
+        let out = export_ifc4(&import_ifc(&src).unwrap().model, &ExportOptions::default());
+        // the header's date aside
+        let data = out.find("DATA;").unwrap();
+        out[data..].to_string()
+    };
+    let first = write();
+    assert!(first.contains("'Own_3'") && first.matches("IFCLINEINDEX").count() == 4);
+    for _ in 0..7 {
+        let again = write();
+        let moved = first.lines().zip(again.lines()).find(|(a, b)| a != b);
+        assert_eq!(moved, None, "a record moved");
+        assert_eq!(first.len(), again.len());
+    }
+}

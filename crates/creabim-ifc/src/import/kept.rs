@@ -214,13 +214,8 @@ impl Keeper<'_> {
                     .collect();
                 format!("({})", items.join(","))
             }
-            Value::Typed(t, inner) => match inner.as_ref() {
-                Value::List(l) => format!(
-                    "{t}({})",
-                    l.iter().map(|x| self.text(x)).collect::<Vec<_>>().join(",")
-                ),
-                one => format!("{t}({})", self.text(one)),
-            },
+            // a list in it keeps its own brackets: IFCLINEINDEX((1,2))
+            Value::Typed(t, inner) => format!("{t}({})", self.text(inner)),
             other => super::ifcdata::step_text(other),
         }
     }

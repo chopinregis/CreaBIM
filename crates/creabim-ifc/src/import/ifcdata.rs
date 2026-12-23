@@ -46,7 +46,8 @@ pub fn read_in(file: &StepFile, model: &Model, scales: super::measure::Scales) -
             .and_then(|e| e.arg(0).as_str())
             .filter(|g| wanted.contains(*g))
     };
-    for e in file.entities.values() {
+    // in the file's order, so an object's sets always come in the same way
+    for e in file.in_order() {
         match e.class.as_str() {
             "IFCRELDEFINESBYPROPERTIES" => {
                 let sets: Vec<u64> = match e.arg(5) {
@@ -365,14 +366,9 @@ pub fn step_text(v: &Value) -> String {
             "({})",
             l.iter().map(step_text).collect::<Vec<_>>().join(",")
         ),
-        Value::Typed(t, inner) => match inner.as_ref() {
-            // several parameters come as a list; one is written bare
-            Value::List(l) => format!(
-                "{t}({})",
-                l.iter().map(step_text).collect::<Vec<_>>().join(",")
-            ),
-            one => format!("{t}({})", step_text(one)),
-        },
+        // a list in a typed value keeps its own brackets:
+        // IFCLINEINDEX((1,2))
+        Value::Typed(t, inner) => format!("{t}({})", step_text(inner)),
     }
 }
 
@@ -490,6 +486,7 @@ mod tests {
              #2=IFCPROPERTYSINGLEVALUE('b',$,IFCBOOLEAN(.T.),$);\n\
              #3=IFCPROPERTYSINGLEVALUE('c',$,IFCLABEL('Ba\\X2\\00E9\\X0\\ton'),$);\n\
              #4=IFCPROPERTYSINGLEVALUE('d',$,IFCREAL(1.5E-05),$);\n\
+             #5=IFCPROPERTYSINGLEVALUE('e',$,IFCLINEINDEX((1,2,3)),$);\n\
              ENDSEC;END-ISO-10303-21;",
         )
         .unwrap();
@@ -498,5 +495,6 @@ mod tests {
         assert_eq!(v(2), "IFCBOOLEAN(.T.)");
         assert_eq!(v(3), "IFCLABEL('Ba\\X2\\00E9\\X0\\ton')");
         assert_eq!(v(4), "IFCREAL(1.5E-5)");
+        assert_eq!(v(5), "IFCLINEINDEX((1,2,3))");
     }
 }
