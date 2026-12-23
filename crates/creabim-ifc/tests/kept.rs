@@ -207,3 +207,88 @@ fn a_renamed_material_reaches_what_kept_its_link() {
         }
     }
 }
+
+/// CreaBIM #172: the file's drawing set-up comes back. Every context the
+/// export doesn't write itself (Bonsai's Plan context and its views, the
+/// Model context's Annotation, Box and Profile views) goes out as it came,
+/// the Plan context on the project; and the file's annotation types
+/// (IfcTypeProduct) with their EPset_Annotation. Twice the same.
+#[test]
+fn the_files_contexts_and_annotation_types_come_back() {
+    let base = fixture("thirdparty/bonsai-basic.ifc");
+    let extra = "#900001=IFCCARTESIANPOINT((0.,0.,0.));\n\
+        #900002=IFCAXIS2PLACEMENT3D(#900001,$,$);\n\
+        #900003=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Plan',2,1.E-05,#900002,$);\n\
+        #900004=IFCGEOMETRICREPRESENTATIONSUBCONTEXT('Annotation','Plan',*,*,*,*,#900003,$,.PLAN_VIEW.,$);\n\
+        #900005=IFCPROPERTYSINGLEVALUE('Classes',$,IFCLABEL('IfcAnnotation'),$);\n\
+        #900006=IFCPROPERTYSET('0aaaaaaaaaaaaaaaaaaaa1',$,'EPset_Annotation',$,(#900005));\n\
+        #900007=IFCTYPEPRODUCT('0aaaaaaaaaaaaaaaaaaaa2',$,'SETOUT-POINT',$,'IfcAnnotation/SYMBOL',(#900006),$,$);\n";
+    let at = base.rfind("ENDSEC;").unwrap();
+    let src = format!("{}{extra}{}", &base[..at], &base[at..]);
+    // the file's subcontexts, as identifier, parent type and view
+    let views = |text: &str| -> Vec<String> {
+        let f = parse(text).unwrap();
+        let mut v: Vec<String> = f
+            .entities
+            .values()
+            .filter(|e| e.is("IFCGEOMETRICREPRESENTATIONSUBCONTEXT"))
+            .map(|e| {
+                format!(
+                    "{} {} {}",
+                    e.arg(0).as_str().unwrap_or(""),
+                    e.arg(1).as_str().unwrap_or(""),
+                    e.arg(8).as_enum().unwrap_or("")
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let once = export_ifc4(&import_ifc(&src).unwrap().model, &ExportOptions::default());
+    let twice = export_ifc4(&import_ifc(&once).unwrap().model, &ExportOptions::default());
+    for v in views(&src) {
+        assert!(
+            views(&once).contains(&v),
+            "lost the context {v}: {:?}",
+            views(&once)
+        );
+    }
+    assert_eq!(views(&once), views(&twice), "the same the second time");
+    for out in [&once, &twice] {
+        let f = parse(out).unwrap();
+        let plan = f
+            .entities
+            .iter()
+            .find(|(_, e)| {
+                e.is("IFCGEOMETRICREPRESENTATIONCONTEXT") && e.arg(1).as_str() == Some("Plan")
+            })
+            .map(|(id, _)| *id)
+            .expect("the Plan context");
+        let project = f.entities.values().find(|e| e.is("IFCPROJECT")).unwrap();
+        assert!(
+            project.arg(7).refs().any(|r| r == plan),
+            "the project lists the Plan context"
+        );
+        let t = f
+            .entities
+            .values()
+            .find(|e| e.is("IFCTYPEPRODUCT") && e.arg(2).as_str() == Some("SETOUT-POINT"))
+            .expect("the annotation type");
+        assert_eq!(t.arg(4).as_str(), Some("IfcAnnotation/SYMBOL"));
+        let set = t
+            .arg(5)
+            .refs()
+            .next()
+            .and_then(|r| f.get(r))
+            .expect("its property set");
+        assert_eq!(set.arg(2).as_str(), Some("EPset_Annotation"));
+        assert_eq!(
+            f.entities
+                .values()
+                .filter(|e| e.is("IFCTYPEPRODUCT"))
+                .count(),
+            1,
+            "written once"
+        );
+    }
+}

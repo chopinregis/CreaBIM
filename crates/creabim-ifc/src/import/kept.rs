@@ -55,6 +55,7 @@ fn is_content(class: &str) -> bool {
 /// they are an end of.
 fn keepable(class: &str) -> bool {
     class.ends_with("TYPE")
+        || class == "IFCTYPEPRODUCT"
         || class.ends_with("STYLE")
             && !class.starts_with("IFCSURFACESTYLE")
             && class != "IFCPRESENTATIONSTYLE"
@@ -114,16 +115,13 @@ impl Keeper<'_> {
             "IFCPROJECT" => return Some("@project".into()),
             "IFCSITE" => return Some("@site".into()),
             "IFCBUILDING" => return Some("@building".into()),
-            "IFCGEOMETRICREPRESENTATIONCONTEXT" => return Some("@model".into()),
-            "IFCGEOMETRICREPRESENTATIONSUBCONTEXT" => {
-                return Some(
-                    match e.arg(0).as_str().unwrap_or("") {
-                        "Axis" => "@axis",
-                        "Annotation" | "Plan" | "FootPrint" => "@plan",
-                        _ => "@body",
-                    }
-                    .into(),
-                )
+            // the contexts the export writes itself are those; the file's
+            // others (Bonsai's Plan context, its Annotation, Box and
+            // Profile views) are kept as they were (#172)
+            "IFCGEOMETRICREPRESENTATIONCONTEXT" | "IFCGEOMETRICREPRESENTATIONSUBCONTEXT" => {
+                if let Some(t) = self.own_context(e) {
+                    return Some(t.into());
+                }
             }
             // a material CreaBIM made its own is that one, renamed or not
             "IFCMATERIAL" => {
@@ -147,6 +145,27 @@ impl Keeper<'_> {
             }
         }
         self.keep(id).then(|| format!("#{id}"))
+    }
+
+    /// The export's own context a context of the file is, if it is one:
+    /// the 3D Model context, and its Body, Axis and FootPrint views.
+    fn own_context(&self, e: &Entity) -> Option<&'static str> {
+        if e.class == "IFCGEOMETRICREPRESENTATIONCONTEXT" {
+            // a file without the Model type has the one context, CreaBIM's
+            let t = e.arg(1).as_str().unwrap_or("Model");
+            return (t == "Model").then_some("@model");
+        }
+        let parent = self.file.get(e.arg(6).as_ref()?)?;
+        if self.own_context(parent) != Some("@model") {
+            return None;
+        }
+        let view = e.arg(8).as_enum().unwrap_or("");
+        match (e.arg(0).as_str().unwrap_or(""), view) {
+            ("Body", "MODEL_VIEW") => Some("@body"),
+            ("Axis", "GRAPH_VIEW") => Some("@axis"),
+            ("FootPrint", "PLAN_VIEW") => Some("@plan"),
+            _ => None,
+        }
     }
 
     /// Keep entity `id` and what it refers to. False when it can't be.
@@ -284,6 +303,25 @@ pub fn read_in_tied(
         let e = &file.entities[&id];
         if e.class == "IFCANNOTATION" && guid_of(e).is_some_and(|g| !model.contains(g)) {
             k.keep(id);
+        }
+    }
+    // every context of the file the export doesn't write itself, used or
+    // not, and the file's types of no one class (Bonsai's annotation
+    // types, with their EPset_Annotation), so a drawing set-up comes back
+    // whole (#172)
+    for &id in &ids {
+        let e = &file.entities[&id];
+        let context = matches!(
+            e.class.as_str(),
+            "IFCGEOMETRICREPRESENTATIONCONTEXT" | "IFCGEOMETRICREPRESENTATIONSUBCONTEXT"
+        ) && k.own_context(e).is_none();
+        let type_product =
+            e.class == "IFCTYPEPRODUCT" && guid_of(e).is_some_and(|g| !model.contains(g));
+        if (context || type_product) && !k.kept.contains_key(&id) {
+            k.seen.remove(&id);
+            if k.keep(id) {
+                k.roots.push(id);
+            }
         }
     }
     let kept_object = |k: &Keeper, t: &str| {
@@ -428,7 +466,9 @@ pub fn read_in_tied(
             // a Bonsai drawing is an annotation of type DRAWING
             "IFCANNOTATION" if e.args.contains("'DRAWING'") => c.drawings += 1,
             "IFCELEMENTASSEMBLY" => c.assemblies += 1,
-            cl if cl.ends_with("TYPE") || cl.ends_with("STYLE") => c.types += 1,
+            cl if cl.ends_with("TYPE") || cl.ends_with("STYLE") || cl == "IFCTYPEPRODUCT" => {
+                c.types += 1
+            }
             _ => {}
         }
     }
