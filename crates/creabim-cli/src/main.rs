@@ -47,6 +47,10 @@ usage: (<model> is a .creabim project or a legacy .creabim.json file)
                                        the IFC bench: import, save and open as
                                        .creabim, export, and report what was
                                        kept and lost, per file
+  creabim ifc-diff <a.ifc> <b.ifc> [--short] [--objects N]
+                                       what changed between two IFC files,
+                                       record by record by #id, as ifcmerge
+                                       sees it
   creabim ifcx <model> <out.ifcx>      export to IFC5 IFCX JSON (experimental)
   creabim import-ifcx <in.ifcx> <out>  import an IFC5 IFCX file (experimental)
   creabim plan <model> <level-name> <out.svg>
@@ -389,6 +393,7 @@ fn main() -> ExitCode {
             }
         }),
         ["ifc-check", rest @ ..] => ifccheck::run(rest),
+        ["ifc-diff", rest @ ..] => ifccheck::diff_command(rest),
         ["import-ifc", input, out] => read_text(input)
             .and_then(|text| import_ifc(&text).map_err(|e| format!("{input}: {e}")))
             .and_then(|r| save_import(r, out)),
@@ -666,5 +671,10 @@ mod usage_tests {
             super::USAGE.contains("creabim styled <model> <view-name> <out.svg>"),
             "creabim-cli --help lists styled"
         );
+    }
+
+    #[test]
+    fn the_help_lists_the_ifc_diff_command() {
+        assert!(super::USAGE.contains("creabim ifc-diff <a.ifc> <b.ifc>"));
     }
 }
