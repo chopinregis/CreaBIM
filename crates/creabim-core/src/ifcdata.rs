@@ -81,6 +81,13 @@ pub struct Record {
     /// that only mean something for it go back on it alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class: Option<String>,
+    /// For a type read from a file (CreaBIM #171): a print of its settings
+    /// as they came in. While the type still matches it, the type goes
+    /// back out as the file wrote it, its class and its own values (kept
+    /// in `attrs` by position, `@3`, `@9`...); once edited, CreaBIM's own
+    /// values stand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub type_print: Option<String>,
 }
 
 impl Record {
@@ -378,6 +385,27 @@ pub fn display(value: &str) -> String {
         return e.to_string();
     }
     v.trim_end_matches('.').to_string()
+}
+
+/// The file's types CreaBIM has no kind for (an IfcRampType, say),
+/// carried through as written (CreaBIM #171): their names and classes,
+/// by name.
+pub fn kept_types(data: &IfcData) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = data
+        .kept
+        .iter()
+        .filter(|e| {
+            e.guid.is_some() && e.class.ends_with("TYPE") && !e.class.starts_with("IFCREL")
+        })
+        .map(|e| {
+            let name = split_top(&e.args)
+                .get(2)
+                .map_or(String::new(), |n| display(n));
+            (name, e.class.clone())
+        })
+        .collect();
+    out.sort();
+    out
 }
 
 /// Split `a,b` at the commas outside brackets and quotes.

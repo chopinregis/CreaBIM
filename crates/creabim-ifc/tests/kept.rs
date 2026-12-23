@@ -367,3 +367,73 @@ fn an_elements_own_ifc_values_come_back() {
         assert!(wall.ends_with(",.STANDARD.);"), "{wall}");
     }
 }
+
+/// A type read from a file goes back as the file wrote it while it is
+/// not edited: its class and its own values, NOTDEFINED among them (#171,
+/// decision 8); once edited, CreaBIM's values stand and the file's fill
+/// only what CreaBIM leaves unset (decision 9). A type CreaBIM has no kind
+/// for is carried through and listed (decision 10).
+#[test]
+fn a_types_class_and_values_come_back_as_the_file_wrote_them() {
+    let base = fixture("bench/carried-data.ifc");
+    let types = "#9001=IFCDOORTYPE('2CreaBIMTestDoorType01',$,'DT01','a door type',$,$,$,'T1',$,.NOTDEFINED.,.NOTDEFINED.,$,$);\n\
+#9002=IFCPILETYPE('2CreaBIMTestPileType01',$,'P1',$,$,$,$,$,$,.NOTDEFINED.);\n\
+#9003=IFCRAMPTYPE('2CreaBIMTestRampType01',$,'RAMP-A',$,$,$,$,$,$,.NOTDEFINED.);\n";
+    let at = base.rfind("ENDSEC;").unwrap();
+    let src = format!("{}{types}{}", &base[..at], &base[at..]);
+    // the entity's line as written, from its class on
+    let row = |text: &str, class: &str, name: &str| -> String {
+        text.lines()
+            .filter_map(|l| l.split_once('=').map(|(_, r)| r))
+            .find(|r| r.starts_with(&format!("{class}(")) && r.contains(&format!(",'{name}',")))
+            .unwrap_or_else(|| panic!("no {class} {name}"))
+            .to_string()
+    };
+    let first = import_ifc(&src).unwrap();
+    assert_eq!(
+        creabim_core::ifcdata::kept_types(first.model.ifc_data()),
+        vec![("RAMP-A".to_string(), "IFCRAMPTYPE".to_string())]
+    );
+    let once = export_ifc4(&first.model, &ExportOptions::default());
+    let twice = export_ifc4(&import_ifc(&once).unwrap().model, &ExportOptions::default());
+    for out in [&once, &twice] {
+        let door = row(out, "IFCDOORTYPE", "DT01");
+        assert!(door.contains(",'DT01','a door type',$,"), "{door}");
+        assert!(
+            door.ends_with(",'T1',$,.NOTDEFINED.,.NOTDEFINED.,$,$);"),
+            "{door}"
+        );
+        let pile = row(out, "IFCPILETYPE", "P1");
+        assert!(pile.ends_with(",.NOTDEFINED.);"), "{pile}");
+        assert!(
+            !out.contains("IFCFOOTINGTYPE('2CreaBIMTestPileType01'"),
+            "the pile type went out as a footing type"
+        );
+        let wall = row(out, "IFCWALLTYPE", "Concrete 250");
+        assert!(wall.ends_with(",.NOTDEFINED.);"), "{wall}");
+        assert!(
+            out.contains("IFCRAMPTYPE('2CreaBIMTestRampType01',$,'RAMP-A',"),
+            "the ramp type went missing"
+        );
+    }
+    // edited, the door type's own values are CreaBIM's; the tag it
+    // leaves unset is still the file's
+    let m = first.model;
+    let door = m
+        .iter()
+        .find(|e| e.name == "DT01" && matches!(e.kind, creabim_core::ElementKind::ElementType(_)))
+        .unwrap()
+        .clone();
+    let mut after = door.clone();
+    if let creabim_core::ElementKind::ElementType(t) = &mut after.kind {
+        t.description = "edited here".into();
+    }
+    let mut doc = creabim_core::Document::from_model(m);
+    doc.commit(creabim_core::Transaction::new("Edit").replace(door, after))
+        .unwrap();
+    let out = export_ifc4(doc.model(), &ExportOptions::default());
+    let edited = row(&out, "IFCDOORTYPE", "DT01");
+    assert!(edited.contains(",'DT01','edited here',"), "{edited}");
+    assert!(edited.contains(",'T1',"), "{edited}");
+    assert!(!edited.contains(".NOTDEFINED.,.NOTDEFINED."), "{edited}");
+}

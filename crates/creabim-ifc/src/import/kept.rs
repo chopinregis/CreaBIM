@@ -315,8 +315,11 @@ pub fn read_in_tied(
             e.class.as_str(),
             "IFCGEOMETRICREPRESENTATIONCONTEXT" | "IFCGEOMETRICREPRESENTATIONSUBCONTEXT"
         ) && k.own_context(e).is_none();
-        let type_product =
-            e.class == "IFCTYPEPRODUCT" && guid_of(e).is_some_and(|g| !model.contains(g));
+        // and every type that didn't come in, used or not: one CreaBIM
+        // has no kind for (an IfcRampType) goes back as written (#171)
+        let type_product = (e.class == "IFCTYPEPRODUCT"
+            || e.class.ends_with("TYPE") && !e.class.starts_with("IFCREL"))
+            && guid_of(e).is_some_and(|g| !model.contains(g));
         if (context || type_product) && !k.kept.contains_key(&id) {
             k.seen.remove(&id);
             if k.keep(id) {

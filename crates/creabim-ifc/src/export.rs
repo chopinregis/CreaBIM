@@ -2767,6 +2767,52 @@ fn fill_own_values(c: &mut Ctx, obj: Ref, rec: &creabim_core::ifcdata::Record) {
     }
 }
 
+/// A type read from a file goes back as the file wrote it while its
+/// settings are as they came in: its class (an IfcPileType stays one) and
+/// its own values, `$` and NOTDEFINED among them (#171, decision 8). Once
+/// edited, CreaBIM's values stand and the file's fill only what CreaBIM
+/// leaves unset (decision 9). Its name, property sets and shapes are not
+/// touched here.
+fn fill_type_values(c: &mut Ctx, obj: Ref, rec: &creabim_core::ifcdata::Record, as_came: bool) {
+    let Some(file_class) = rec.class.as_deref() else {
+        return;
+    };
+    let class = c.w.class_of(obj).to_string();
+    let Some(args) = c.w.args_of(obj) else {
+        return;
+    };
+    let n = args.len();
+    // another class goes back only where both are written alike: ten
+    // values, the last the predefined type (IfcPileType for IfcFootingType)
+    let renamed = file_class != class
+        && as_came
+        && n == 10
+        && rec.attrs.contains_key("@9")
+        && !rec.attrs.contains_key("@10");
+    if file_class != class && !renamed {
+        return;
+    }
+    let unset = |a: &str| matches!(a.trim(), "$" | ".NOTDEFINED.");
+    let mut fill: Vec<(usize, &str)> = Vec::new();
+    for (k, v) in &rec.attrs {
+        let Some(i) = k.strip_prefix('@').and_then(|i| i.parse::<usize>().ok()) else {
+            continue;
+        };
+        if i < 3 || i >= n || matches!(i, 5 | 6) {
+            continue;
+        }
+        if as_came || (unset(&args[i]) && !unset(v)) {
+            fill.push((i, v));
+        }
+    }
+    for (i, v) in fill {
+        c.w.set_arg(obj, i, v);
+    }
+    if renamed {
+        c.w.set_class(obj, file_class);
+    }
+}
+
 /// The property sets and classification references kept from the file a
 /// project was read from ([`creabim_core::ifcdata`]), written back on the
 /// objects still in it. A set is written once and given to every object
@@ -2805,11 +2851,26 @@ fn write_kept(c: &mut Ctx, model: &Model) {
     let mut sets: Vec<(&Pset, Vec<Ref>)> = Vec::new();
     let mut set_at: HashMap<String, usize> = HashMap::new();
     let mut classes: Vec<(&ClassRef, Vec<Ref>)> = Vec::new();
+    // the types, by their settings now: as they came in, or edited (#171)
+    let prints: HashMap<String, String> = model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            ElementKind::ElementType(t) => {
+                Some((e.id.ifc_guid(), crate::import::ifcdata::type_print(t)))
+            }
+            _ => None,
+        })
+        .collect();
     for (guid, rec) in &data.by_guid {
         let Some(&obj) = written.get(&string(guid)) else {
             continue;
         };
-        fill_own_values(c, obj, rec);
+        match prints.get(guid) {
+            Some(p) if rec.type_print.is_some() => {
+                fill_type_values(c, obj, rec, rec.type_print.as_deref() == Some(p.as_str()))
+            }
+            _ => fill_own_values(c, obj, rec),
+        }
         for p in &rec.psets {
             // never a Bonsai tag CreaBIM doesn't honour: a layered element
             // Bonsai rebuilds from its layer set, on one going out without

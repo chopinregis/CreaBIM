@@ -125,8 +125,13 @@ pub fn import_ifc_with(
         .ids("IFCMATERIAL")
         .iter()
         .filter_map(|&id| {
-            let name = file.get(id)?.arg(0).as_str()?.trim();
-            imp.materials.get(name).map(|&m| (id, m))
+            // by the name as written (" <Unnamed>" keeps its space where
+            // a material is read from an element), else trimmed
+            let name = file.get(id)?.arg(0).as_str()?;
+            imp.materials
+                .get(name)
+                .or_else(|| imp.materials.get(name.trim()))
+                .map(|&m| (id, m))
         })
         .collect();
     let mut elements = std::mem::take(&mut imp.out);

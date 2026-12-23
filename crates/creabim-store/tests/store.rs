@@ -469,6 +469,8 @@ fn ifc_data_kept_beside_the_model_survives_save_open_and_store_saves() {
         .into_iter()
         .collect(),
         class: Some("IFCWALL".into()),
+        // a type's print goes through the store too (CreaBIM #171)
+        type_print: Some("00ff00ff00ff00ff".into()),
     };
     let other = model
         .iter()

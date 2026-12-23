@@ -376,6 +376,17 @@ impl StepWriter {
         Some(split_args(args))
     }
 
+    /// Write entity `r` as class `class`, its arguments as they are.
+    pub fn set_class(&mut self, r: Ref, class: &str) {
+        let Some(e) = self.entities.get_mut(r.0.wrapping_sub(1)) else {
+            return;
+        };
+        let Some((_, args)) = e.split_once('(') else {
+            return;
+        };
+        *e = format!("{class}({args}");
+    }
+
     /// Set argument `arg` of entity `r` to `value` (STEP text).
     pub fn set_arg(&mut self, r: Ref, arg: usize, value: &str) {
         let Some(e) = self.entities.get_mut(r.0.wrapping_sub(1)) else {
