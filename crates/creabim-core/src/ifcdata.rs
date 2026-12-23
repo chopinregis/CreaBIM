@@ -69,11 +69,23 @@ pub struct Record {
     pub psets: Vec<Pset>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub classes: Vec<ClassRef>,
+    /// The values the file gave the object's own entity that CreaBIM
+    /// doesn't model (CreaBIM #177), by attribute name: `Description`,
+    /// `ObjectType`, `PredefinedType`, and a door's `OperationType` and
+    /// `UserDefinedOperationType` (a window's `PartitioningType`...), as
+    /// STEP text (`'test description'`, `.USERDEFINED.`). Written back
+    /// where CreaBIM has no value of its own.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub attrs: BTreeMap<String, String>,
+    /// The class the file wrote the object as (`IFCDOOR`): the values
+    /// that only mean something for it go back on it alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
 }
 
 impl Record {
     pub fn is_empty(&self) -> bool {
-        self.psets.is_empty() && self.classes.is_empty()
+        self.psets.is_empty() && self.classes.is_empty() && self.attrs.is_empty()
     }
 
     pub fn props(&self) -> usize {
@@ -448,6 +460,7 @@ mod tests {
                     }],
                 }],
                 classes: vec![],
+                ..Default::default()
             },
         );
         m.set_ifc_data(d);

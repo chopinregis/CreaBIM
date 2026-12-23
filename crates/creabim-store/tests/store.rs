@@ -460,6 +460,15 @@ fn ifc_data_kept_beside_the_model_survives_save_open_and_store_saves() {
             edition: None,
             source: None,
         }],
+        // the file's own Description and type, kept through the store too
+        // (CreaBIM #177)
+        attrs: [
+            ("Description".to_string(), "'from the file'".to_string()),
+            ("PredefinedType".to_string(), ".SHEAR.".to_string()),
+        ]
+        .into_iter()
+        .collect(),
+        class: Some("IFCWALL".into()),
     };
     let other = model
         .iter()

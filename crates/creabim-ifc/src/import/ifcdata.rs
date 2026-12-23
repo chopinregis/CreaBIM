@@ -11,7 +11,7 @@
 use crate::step_read::{Entity, StepFile, Value};
 use creabim_core::ifcdata::{ClassRef, IfcData, Prop, Pset};
 use creabim_core::Model;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 /// What was kept, and what was left, for the fidelity line.
 #[derive(Debug, Default, PartialEq)]
@@ -125,8 +125,81 @@ pub fn read_in(file: &StepFile, model: &Model, scales: super::measure::Scales) -
             _ => {}
         }
     }
+    // the object's own values CreaBIM doesn't model (#177). A native
+    // element writes its own predefined and operation types, so only a
+    // mesh keeps the file's; else a file CreaBIM wrote would come back
+    // with CreaBIM's own types as the file's.
+    let meshes: HashSet<String> = model
+        .iter()
+        .filter(|e| matches!(e.kind, creabim_core::ElementKind::FreeMesh(_)))
+        .map(|e| e.id.ifc_guid())
+        .collect();
+    for e in file.entities.values() {
+        let c = e.class.as_str();
+        if c.ends_with("TYPE") || c.ends_with("STYLE") || c.starts_with("IFCREL") {
+            continue;
+        }
+        let Some(g) = e.arg(0).as_str().filter(|g| wanted.contains(*g)) else {
+            continue;
+        };
+        let mut attrs = own_values(e);
+        if !meshes.contains(g) {
+            for k in ["PredefinedType", "OperationType", "PartitioningType"] {
+                attrs.remove(k);
+            }
+        }
+        if attrs.is_empty() {
+            continue;
+        }
+        let r = data.by_guid.entry(g.to_string()).or_default();
+        r.attrs = attrs;
+        r.class = Some(e.class.clone());
+    }
     data.by_guid.retain(|_, r| !r.is_empty());
     (data, kept)
+}
+
+/// The attributes of an object's own entity that go back out as the file
+/// wrote them (#177), by name: Description and ObjectType on any object;
+/// a door's or window's predefined, operation (partitioning) and
+/// user-defined operation (IFC4, 13 attributes); and on another element
+/// its last attribute when it is an enumeration, its predefined type
+/// (IFC2X3's ShapeType on a stair or roof, which IFC4 names the same).
+/// Unset values and NOTDEFINED are left out.
+pub fn own_values(e: &Entity) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let mut put = |name: &str, v: &Value| {
+        let set = match v {
+            Value::Str(s) => !s.is_empty(),
+            Value::Enum(s) => s != "NOTDEFINED",
+            _ => false,
+        };
+        if set {
+            out.insert(name.to_string(), step_text(v));
+        }
+    };
+    put("Description", e.arg(3));
+    put("ObjectType", e.arg(4));
+    let n = e.args.len();
+    match (e.class.as_str(), n) {
+        ("IFCDOOR", 13) => {
+            put("PredefinedType", e.arg(10));
+            put("OperationType", e.arg(11));
+            put("UserDefinedOperationType", e.arg(12));
+        }
+        ("IFCWINDOW", 13) => {
+            put("PredefinedType", e.arg(10));
+            put("PartitioningType", e.arg(11));
+            put("UserDefinedPartitioningType", e.arg(12));
+        }
+        (_, n) if n > 8 => {
+            if let Value::Enum(_) = e.arg(n - 1) {
+                put("PredefinedType", e.arg(n - 1));
+            }
+        }
+        _ => {}
+    }
+    out
 }
 
 /// IfcPropertySet: GlobalId, OwnerHistory, Name, Description, HasProperties.

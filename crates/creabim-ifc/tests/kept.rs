@@ -292,3 +292,78 @@ fn the_files_contexts_and_annotation_types_come_back() {
         );
     }
 }
+
+/// An element keeps the values the file gave its own entity that CreaBIM
+/// doesn't model (#177, decision 6): Description, ObjectType, predefined
+/// type, a door's operation and a window's partitioning; on a save, and
+/// on a second one. Where CreaBIM has a value of its own, its own goes.
+#[test]
+fn an_elements_own_ifc_values_come_back() {
+    let base = fixture("bench/carried-data.ifc");
+    let src = base
+        .replace(
+            "#93=IFCDOOR('09dLZhwgnA$QfN_VNyaGxH',$,'Door',$,$,#178,#167,$,2100.,900.,$,$,$);",
+            "#93=IFCDOOR('09dLZhwgnA$QfN_VNyaGxH',$,'Door','test description','TRANSOM',#178,#167,$,2100.,900.,.USERDEFINED.,$,'tesstasdgas');",
+        )
+        .replace(
+            "#202=IFCWINDOW('1F8vHqnJL9ze$uyBv559VD',$,'Window',$,$,#257,#246,$,1200.,1200.,$,$,$);",
+            "#202=IFCWINDOW('1F8vHqnJL9ze$uyBv559VD',$,'Window','a window note','W-07',#257,#246,$,1200.,1200.,.WINDOW.,.DOUBLE_PANEL_VERTICAL.,$);",
+        )
+        .replace(
+            "#40=IFCWALL('3EXGwky699HxiezecZevWt',$,'Wall A',$,$,#69,#56,$,$);",
+            "#40=IFCWALL('3EXGwky699HxiezecZevWt',$,'Wall A','outer leaf','Party',#69,#56,$,$);",
+        );
+    assert_ne!(src, base);
+    // the entity's line as written, from its class on
+    let row = |text: &str, class: &str, name: &str| -> String {
+        text.lines()
+            .filter_map(|l| l.split_once('=').map(|(_, r)| r))
+            .find(|r| r.starts_with(&format!("{class}(")) && r.contains(&format!(",'{name}',")))
+            .unwrap_or_else(|| panic!("no {class} {name}"))
+            .to_string()
+    };
+    let first = import_ifc(&src).unwrap();
+    // a drawn door keeps the file's own words, not the types CreaBIM writes
+    let door = first
+        .model
+        .ifc_data()
+        .get("09dLZhwgnA$QfN_VNyaGxH")
+        .unwrap();
+    assert_eq!(
+        door.attrs
+            .get("UserDefinedOperationType")
+            .map(String::as_str),
+        Some("'tesstasdgas'"),
+        "{door:?}"
+    );
+    assert!(!door.attrs.contains_key("PredefinedType"), "{door:?}");
+    let once = export_ifc4(&first.model, &ExportOptions::default());
+    let second = import_ifc(&once).unwrap();
+    // read back, CreaBIM's own .STANDARD. is not taken for the file's
+    let wall = second
+        .model
+        .ifc_data()
+        .get("3EXGwky699HxiezecZevWt")
+        .unwrap();
+    assert!(!wall.attrs.contains_key("PredefinedType"), "{wall:?}");
+    let twice = export_ifc4(&second.model, &ExportOptions::default());
+    for out in [&once, &twice] {
+        // the file's Description and ObjectType, which CreaBIM leaves unset
+        let door = row(out, "IFCDOOR", "Door");
+        assert!(
+            door.contains(",'Door','test description','TRANSOM',"),
+            "{door}"
+        );
+        let window = row(out, "IFCWINDOW", "Window");
+        assert!(
+            window.contains(",'Window','a window note','W-07',"),
+            "{window}"
+        );
+        let wall = row(out, "IFCWALL", "Wall A");
+        assert!(wall.contains(",'Wall A','outer leaf','Party',"), "{wall}");
+        // drawn ones here: CreaBIM's own type and swing stand
+        assert!(door.ends_with(",.DOOR.,.SINGLE_SWING_LEFT.,$);"), "{door}");
+        assert!(window.ends_with(",.WINDOW.,.SINGLE_PANEL.,$);"), "{window}");
+        assert!(wall.ends_with(",.STANDARD.);"), "{wall}");
+    }
+}

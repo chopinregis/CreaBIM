@@ -2710,6 +2710,63 @@ fn is_bonsai_layer_tag(p: &creabim_core::ifcdata::Pset) -> bool {
             .any(|q| q.name == "Engine" && q.value.contains("DumbLayer"))
 }
 
+/// The file's own values on an object's entity (#177), written where
+/// CreaBIM wrote none of its own: an unset Description or ObjectType; and
+/// on an object going out as the class it came in as, a NOTDEFINED
+/// predefined type, and a door's or window's unset operation
+/// (partitioning) with its user-defined name, the two as one.
+fn fill_own_values(c: &mut Ctx, obj: Ref, rec: &creabim_core::ifcdata::Record) {
+    if rec.attrs.is_empty() {
+        return;
+    }
+    let class = c.w.class_of(obj).to_string();
+    if class.ends_with("TYPE") || class.ends_with("STYLE") {
+        return;
+    }
+    let Some(args) = c.w.args_of(obj) else {
+        return;
+    };
+    let unset = |i: usize| {
+        args.get(i)
+            .is_some_and(|a| matches!(a.trim(), "$" | ".NOTDEFINED."))
+    };
+    let mut fill: Vec<(usize, &str)> = Vec::new();
+    for (i, name) in [(3, "Description"), (4, "ObjectType")] {
+        if let Some(v) = rec.attrs.get(name).filter(|_| unset(i)) {
+            fill.push((i, v));
+        }
+    }
+    if rec.class.as_deref() == Some(class.as_str()) {
+        let n = args.len();
+        let pair = match class.as_str() {
+            "IFCDOOR" => Some(("OperationType", "UserDefinedOperationType")),
+            "IFCWINDOW" => Some(("PartitioningType", "UserDefinedPartitioningType")),
+            _ => None,
+        };
+        match pair {
+            Some((op, named)) if n == 13 => {
+                if let Some(v) = rec.attrs.get("PredefinedType").filter(|_| unset(10)) {
+                    fill.push((10, v));
+                }
+                if unset(11) && (rec.attrs.contains_key(op) || rec.attrs.contains_key(named)) {
+                    fill.push((11, rec.attrs.get(op).map_or("$", |s| s.as_str())));
+                    fill.push((12, rec.attrs.get(named).map_or("$", |s| s.as_str())));
+                }
+            }
+            Some(_) => {}
+            None if n > 8 && args[n - 1].trim() == ".NOTDEFINED." => {
+                if let Some(v) = rec.attrs.get("PredefinedType") {
+                    fill.push((n - 1, v));
+                }
+            }
+            None => {}
+        }
+    }
+    for (i, v) in fill {
+        c.w.set_arg(obj, i, v);
+    }
+}
+
 /// The property sets and classification references kept from the file a
 /// project was read from ([`creabim_core::ifcdata`]), written back on the
 /// objects still in it. A set is written once and given to every object
@@ -2752,6 +2809,7 @@ fn write_kept(c: &mut Ctx, model: &Model) {
         let Some(&obj) = written.get(&string(guid)) else {
             continue;
         };
+        fill_own_values(c, obj, rec);
         for p in &rec.psets {
             // never a Bonsai tag CreaBIM doesn't honour: a layered element
             // Bonsai rebuilds from its layer set, on one going out without
