@@ -376,6 +376,7 @@ fn materials_and_types(b: &mut Builder) {
             assembly: Some(b.id(a)),
             material: None,
             location: LocationLine::Centre,
+            location_offset: 0.0,
             height: None,
             curtain: None,
             screen: None,
@@ -430,6 +431,7 @@ fn materials_and_types(b: &mut Builder) {
             assembly: None,
             material: frames,
             location: LocationLine::Centre,
+            location_offset: 0.0,
             height: None,
             curtain: Some(CurtainGrid {
                 vertical: GridRule::Count(3),

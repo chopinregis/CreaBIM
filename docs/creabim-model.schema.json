@@ -276,6 +276,10 @@
           "minimum": 0,
           "description": "With location `layer-boundary`: which boundary, counted from the exterior face (0) to the interior face (the layer count)."
         },
+        "location_offset": {
+          "type": "number",
+          "description": "How far a wall type's location line lies past the line `location` names, toward the exterior face (negative: toward the interior)."
+        },
         "height": {
           "type": "number",
           "description": "A wall type's height for new walls; a door or window's height."
@@ -766,6 +770,10 @@
           "type": "integer",
           "minimum": 0,
           "description": "With location `layer-boundary`: which boundary, counted from the exterior face (0) to the interior face (the layer count)."
+        },
+        "location_offset": {
+          "type": "number",
+          "description": "How far the location line lies past the line `location` names, toward the exterior face (negative: toward the interior). `start` and `end` are on the centreline whatever it is."
         },
         "flip": {
           "type": "boolean",
