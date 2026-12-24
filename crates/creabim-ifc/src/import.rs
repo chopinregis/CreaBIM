@@ -1119,6 +1119,8 @@ impl<'a> Importer<'a> {
         // along as assemblies, as its materials do
         let mut sets: Vec<u64> = self.ids("IFCMATERIALLAYERSET").to_vec();
         sets.sort_unstable();
+        let carried = self.sets_of_carried_types();
+        sets.retain(|s| !carried.contains(s));
         for set in sets {
             let roof = self.materials_of.iter().any(|(p, m)| {
                 *m == set
@@ -1736,6 +1738,30 @@ impl<'a> Importer<'a> {
         self.material_elems.push(e);
         self.materials.insert(name.to_string(), id);
         Some(id)
+    }
+
+    /// The layer sets that belong only to types CreaBIM has no kind for:
+    /// they are carried with those types, and as assemblies too they would
+    /// be written twice, once more at every round trip (#171).
+    fn sets_of_carried_types(&self) -> HashSet<u64> {
+        let came_in: HashSet<String> = self.type_elems.iter().map(|t| t.id.ifc_guid()).collect();
+        let (mut carried, mut others) = (HashSet::new(), HashSet::new());
+        for (user, m) in &self.materials_of {
+            let set = match self.f.get(*m) {
+                Some(u) if u.is("IFCMATERIALLAYERSETUSAGE") => u.arg(0).as_ref().unwrap_or(*m),
+                _ => *m,
+            };
+            let only_carried = self.f.get(*user).is_some_and(|e| {
+                e.class.ends_with("TYPE") && e.arg(0).as_str().is_some_and(|g| !came_in.contains(g))
+            });
+            if only_carried {
+                carried.insert(set);
+            } else {
+                others.insert(set);
+            }
+        }
+        carried.retain(|s| !others.contains(s));
+        carried
     }
 
     /// The CreaBIM assembly for an IfcMaterialLayerSet, made on first use:

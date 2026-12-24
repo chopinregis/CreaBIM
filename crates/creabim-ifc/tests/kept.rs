@@ -650,6 +650,15 @@ fn a_type_of_no_kind_keeps_its_material() {
         assert!((layer.arg(1).as_f64().unwrap() - 200.0).abs() < 1e-6);
         let material = f.get(layer.arg(0).as_ref().unwrap()).unwrap();
         assert_eq!(material.arg(0).as_str(), Some("Ramp concrete"));
+        // the set once: not an assembly of CreaBIM's as well, or every
+        // round trip adds another
+        let named = f
+            .entities
+            .values()
+            .filter(|e| e.class == "IFCMATERIALLAYERSET")
+            .filter(|e| e.arg(1).as_str().is_some_and(|n| n.starts_with("Ramp set")))
+            .count();
+        assert_eq!(named, 1, "the ramp type's layer set was written twice");
     }
 }
 
