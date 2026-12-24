@@ -77,11 +77,11 @@ At 1280 × 800 with the Footing tool, *X-ray* was cut off and *Tag openings* was
 
 At 1280 the old Properties panel was about 410 px wide, because the two-column categories grid forced it. Now it is 290 px by default and stays at the width you give it.
 
-Properties, as marked up, against the Tropical Villa at a narrow and a wide panel:
+Properties, with the Tropical Villa, at a narrow and a wide panel:
 
-| Before (markup) | After, narrow (220 px) | After, wide |
-| --- | --- | --- |
-| ![](19a-before-properties-markup.png) | ![](19b-villa-properties-narrow.png) | ![](20-villa-properties-wide.png) |
+| Narrow (220 px) | Wide |
+| --- | --- |
+| ![](19b-villa-properties-narrow.png) | ![](20-villa-properties-wide.png) |
 
 - ![A section folded](21-villa-section-folded.png)
 - ![Visibility in two columns when wide](22-villa-view-two-columns.png)
