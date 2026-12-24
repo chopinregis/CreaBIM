@@ -9,6 +9,7 @@
 
 pub mod census;
 mod classes;
+pub mod entity_diff;
 mod export;
 mod export_kept;
 mod export_units;

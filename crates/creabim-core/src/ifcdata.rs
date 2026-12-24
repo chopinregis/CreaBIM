@@ -69,11 +69,37 @@ pub struct Record {
     pub psets: Vec<Pset>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub classes: Vec<ClassRef>,
+    /// The values the file gave the object's own entity that CreaBIM
+    /// doesn't model (CreaBIM #177), by attribute name: `Description`,
+    /// `ObjectType`, `PredefinedType`, and a door's `OperationType` and
+    /// `UserDefinedOperationType` (a window's `PartitioningType`...), as
+    /// STEP text (`'test description'`, `.USERDEFINED.`). Written back
+    /// where CreaBIM has no value of its own.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub attrs: BTreeMap<String, String>,
+    /// The class the file wrote the object as (`IFCDOOR`): the values
+    /// that only mean something for it go back on it alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+    /// For a type read from a file (CreaBIM #171): a print of its settings
+    /// as they came in. While the type still matches it, the type goes
+    /// back out as the file wrote it, its class and its own values (kept
+    /// in `attrs` by position, `@3`, `@9`...); once edited, CreaBIM's own
+    /// values stand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub type_print: Option<String>,
+    /// For a type read from a file: a print of what shapes it (its
+    /// settings, not its name or description) as it came in. While that
+    /// still matches, the type's shapes (`@6`, its RepresentationMaps, as
+    /// kept entities) and its profile set go back as the file wrote them
+    /// (CreaBIM #171).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape_print: Option<String>,
 }
 
 impl Record {
     pub fn is_empty(&self) -> bool {
-        self.psets.is_empty() && self.classes.is_empty()
+        self.psets.is_empty() && self.classes.is_empty() && self.attrs.is_empty()
     }
 
     pub fn props(&self) -> usize {
@@ -368,6 +394,25 @@ pub fn display(value: &str) -> String {
     v.trim_end_matches('.').to_string()
 }
 
+/// The file's types CreaBIM has no kind for (an IfcRampType, say),
+/// carried through as written (CreaBIM #171): their names and classes,
+/// by name.
+pub fn kept_types(data: &IfcData) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = data
+        .kept
+        .iter()
+        .filter(|e| e.guid.is_some() && e.class.ends_with("TYPE") && !e.class.starts_with("IFCREL"))
+        .map(|e| {
+            let name = split_top(&e.args)
+                .get(2)
+                .map_or(String::new(), |n| display(n));
+            (name, e.class.clone())
+        })
+        .collect();
+    out.sort();
+    out
+}
+
 /// Split `a,b` at the commas outside brackets and quotes.
 fn split_top(s: &str) -> Vec<&str> {
     let (mut out, mut depth, mut quoted, mut start) = (Vec::new(), 0i32, false, 0);
@@ -448,6 +493,7 @@ mod tests {
                     }],
                 }],
                 classes: vec![],
+                ..Default::default()
             },
         );
         m.set_ifc_data(d);

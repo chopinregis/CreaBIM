@@ -137,6 +137,13 @@ impl StepFile {
         self.get(v.as_ref()?)
     }
 
+    /// Every instance, in the order of its number.
+    pub fn in_order(&self) -> Vec<&Entity> {
+        let mut all: Vec<(&u64, &Entity)> = self.entities.iter().collect();
+        all.sort_unstable_by_key(|(id, _)| **id);
+        all.into_iter().map(|(_, e)| e).collect()
+    }
+
     /// Instance ids by class, sorted, for the importer's passes.
     pub fn by_class(&self) -> HashMap<&str, Vec<u64>> {
         let mut out: HashMap<&str, Vec<u64>> = HashMap::new();

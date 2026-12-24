@@ -15,7 +15,7 @@
 
 use crate::step_read::{Entity, StepFile, Value};
 use creabim_core::ifcdata::{KeptEntity, KeptRel};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Relationships kept.
 const RELS: &[&str] = &[
@@ -55,6 +55,7 @@ fn is_content(class: &str) -> bool {
 /// they are an end of.
 fn keepable(class: &str) -> bool {
     class.ends_with("TYPE")
+        || class == "IFCTYPEPRODUCT"
         || class.ends_with("STYLE")
             && !class.starts_with("IFCSURFACESTYLE")
             && class != "IFCPRESENTATIONSTYLE"
@@ -98,6 +99,10 @@ struct Keeper<'a> {
     roots: Vec<u64>,
     /// The file's units, its numbers kept in metres (#169).
     scales: super::measure::Scales,
+    /// The file's materials CreaBIM made a material of, by entity id: the
+    /// GlobalId of the CreaBIM material, so a kept record refers to it
+    /// and follows a rename (#175).
+    materials: &'a HashMap<u64, String>,
 }
 
 impl Keeper<'_> {
@@ -110,16 +115,19 @@ impl Keeper<'_> {
             "IFCPROJECT" => return Some("@project".into()),
             "IFCSITE" => return Some("@site".into()),
             "IFCBUILDING" => return Some("@building".into()),
-            "IFCGEOMETRICREPRESENTATIONCONTEXT" => return Some("@model".into()),
-            "IFCGEOMETRICREPRESENTATIONSUBCONTEXT" => {
-                return Some(
-                    match e.arg(0).as_str().unwrap_or("") {
-                        "Axis" => "@axis",
-                        "Annotation" | "Plan" | "FootPrint" => "@plan",
-                        _ => "@body",
-                    }
-                    .into(),
-                )
+            // the contexts the export writes itself are those; the file's
+            // others (Bonsai's Plan context, its Annotation, Box and
+            // Profile views) are kept as they were (#172)
+            "IFCGEOMETRICREPRESENTATIONCONTEXT" | "IFCGEOMETRICREPRESENTATIONSUBCONTEXT" => {
+                if let Some(t) = self.own_context(e) {
+                    return Some(t.into());
+                }
+            }
+            // a material CreaBIM made its own is that one, renamed or not
+            "IFCMATERIAL" => {
+                if let Some(g) = self.materials.get(&id) {
+                    return Some(format!("@{g}"));
+                }
             }
             _ => {}
         }
@@ -137,6 +145,27 @@ impl Keeper<'_> {
             }
         }
         self.keep(id).then(|| format!("#{id}"))
+    }
+
+    /// The export's own context a context of the file is, if it is one:
+    /// the 3D Model context, and its Body, Axis and FootPrint views.
+    fn own_context(&self, e: &Entity) -> Option<&'static str> {
+        if e.class == "IFCGEOMETRICREPRESENTATIONCONTEXT" {
+            // a file without the Model type has the one context, CreaBIM's
+            let t = e.arg(1).as_str().unwrap_or("Model");
+            return (t == "Model").then_some("@model");
+        }
+        let parent = self.file.get(e.arg(6).as_ref()?)?;
+        if self.own_context(parent) != Some("@model") {
+            return None;
+        }
+        let view = e.arg(8).as_enum().unwrap_or("");
+        match (e.arg(0).as_str().unwrap_or(""), view) {
+            ("Body", "MODEL_VIEW") => Some("@body"),
+            ("Axis", "GRAPH_VIEW") => Some("@axis"),
+            ("FootPrint", "PLAN_VIEW") => Some("@plan"),
+            _ => None,
+        }
     }
 
     /// Keep entity `id` and what it refers to. False when it can't be.
@@ -185,13 +214,8 @@ impl Keeper<'_> {
                     .collect();
                 format!("({})", items.join(","))
             }
-            Value::Typed(t, inner) => match inner.as_ref() {
-                Value::List(l) => format!(
-                    "{t}({})",
-                    l.iter().map(|x| self.text(x)).collect::<Vec<_>>().join(",")
-                ),
-                one => format!("{t}({})", self.text(one)),
-            },
+            // a list in it keeps its own brackets: IFCLINEINDEX((1,2))
+            Value::Typed(t, inner) => format!("{t}({})", self.text(inner)),
             other => super::ifcdata::step_text(other),
         }
     }
@@ -237,6 +261,19 @@ pub fn read_in(
     groups: &HashSet<String>,
     scales: super::measure::Scales,
 ) -> (Vec<KeptEntity>, Vec<KeptRel>, Counts) {
+    read_in_tied(file, model, groups, scales, &HashMap::new())
+}
+
+/// [`read_in`], the file's materials CreaBIM made its own (`materials`:
+/// entity id to the CreaBIM material's GlobalId) referred to as those,
+/// so what is kept follows a rename (#175).
+pub fn read_in_tied(
+    file: &StepFile,
+    model: &HashSet<String>,
+    groups: &HashSet<String>,
+    scales: super::measure::Scales,
+    materials: &HashMap<u64, String>,
+) -> (Vec<KeptEntity>, Vec<KeptRel>, Counts) {
     let schema = file
         .schemas
         .first()
@@ -251,6 +288,7 @@ pub fn read_in(
         seen: HashSet::new(),
         roots: Vec::new(),
         scales,
+        materials,
     };
     let mut ids: Vec<u64> = file.entities.keys().copied().collect();
     ids.sort_unstable();
@@ -260,6 +298,41 @@ pub fn read_in(
         let e = &file.entities[&id];
         if e.class == "IFCANNOTATION" && guid_of(e).is_some_and(|g| !model.contains(g)) {
             k.keep(id);
+        }
+    }
+    // every context of the file the export doesn't write itself, used or
+    // not, and the file's types of no one class (Bonsai's annotation
+    // types, with their EPset_Annotation), so a drawing set-up comes back
+    // whole (#172)
+    for &id in &ids {
+        let e = &file.entities[&id];
+        let context = matches!(
+            e.class.as_str(),
+            "IFCGEOMETRICREPRESENTATIONCONTEXT" | "IFCGEOMETRICREPRESENTATIONSUBCONTEXT"
+        ) && k.own_context(e).is_none();
+        // and every type that didn't come in, used or not: one CreaBIM
+        // has no kind for (an IfcRampType) goes back as written (#171)
+        let type_product = (e.class == "IFCTYPEPRODUCT"
+            || e.class.ends_with("TYPE") && !e.class.starts_with("IFCREL"))
+            && guid_of(e).is_some_and(|g| !model.contains(g));
+        if (context || type_product) && !k.kept.contains_key(&id) {
+            k.seen.remove(&id);
+            if k.keep(id) {
+                k.roots.push(id);
+            }
+        }
+    }
+    // the shapes of the model's types (their RepresentationMaps), kept to
+    // go back on them while what shapes them is as it came (#171)
+    for &id in &ids {
+        let e = &file.entities[&id];
+        let model_type = e.class.ends_with("TYPE")
+            && !e.class.starts_with("IFCREL")
+            && guid_of(e).is_some_and(|g| model.contains(g));
+        if model_type {
+            for m in e.arg(6).refs() {
+                k.keep(m);
+            }
         }
     }
     let kept_object = |k: &Keeper, t: &str| {
@@ -404,7 +477,9 @@ pub fn read_in(
             // a Bonsai drawing is an annotation of type DRAWING
             "IFCANNOTATION" if e.args.contains("'DRAWING'") => c.drawings += 1,
             "IFCELEMENTASSEMBLY" => c.assemblies += 1,
-            cl if cl.ends_with("TYPE") || cl.ends_with("STYLE") => c.types += 1,
+            cl if cl.ends_with("TYPE") || cl.ends_with("STYLE") || cl == "IFCTYPEPRODUCT" => {
+                c.types += 1
+            }
             _ => {}
         }
     }

@@ -11,7 +11,7 @@
 use crate::step_read::{Entity, StepFile, Value};
 use creabim_core::ifcdata::{ClassRef, IfcData, Prop, Pset};
 use creabim_core::Model;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 /// What was kept, and what was left, for the fidelity line.
 #[derive(Debug, Default, PartialEq)]
@@ -46,7 +46,8 @@ pub fn read_in(file: &StepFile, model: &Model, scales: super::measure::Scales) -
             .and_then(|e| e.arg(0).as_str())
             .filter(|g| wanted.contains(*g))
     };
-    for e in file.entities.values() {
+    // in the file's order, so an object's sets always come in the same way
+    for e in file.in_order() {
         match e.class.as_str() {
             "IFCRELDEFINESBYPROPERTIES" => {
                 let sets: Vec<u64> = match e.arg(5) {
@@ -125,8 +126,143 @@ pub fn read_in(file: &StepFile, model: &Model, scales: super::measure::Scales) -
             _ => {}
         }
     }
+    // the object's own values CreaBIM doesn't model (#177). A native
+    // element writes its own predefined and operation types, so only a
+    // mesh keeps the file's; else a file CreaBIM wrote would come back
+    // with CreaBIM's own types as the file's.
+    let meshes: HashSet<String> = model
+        .iter()
+        .filter(|e| matches!(e.kind, creabim_core::ElementKind::FreeMesh(_)))
+        .map(|e| e.id.ifc_guid())
+        .collect();
+    // a type that came in: its settings as they came, so the export
+    // knows whether it was edited since (#171)
+    let prints: std::collections::HashMap<String, (String, String)> = model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            creabim_core::ElementKind::ElementType(t) => {
+                Some((e.id.ifc_guid(), (type_print(t), shape_print(t))))
+            }
+            _ => None,
+        })
+        .collect();
+    for e in file.entities.values() {
+        let c = e.class.as_str();
+        if c.ends_with("STYLE") || c.starts_with("IFCREL") {
+            continue;
+        }
+        let Some(g) = e.arg(0).as_str().filter(|g| wanted.contains(*g)) else {
+            continue;
+        };
+        if c.ends_with("TYPE") {
+            if let Some((p, s)) = prints.get(g) {
+                let r = data.by_guid.entry(g.to_string()).or_default();
+                r.attrs = type_values(e);
+                // its shapes, as kept entities (import::kept keeps them)
+                let maps: Vec<String> = e.arg(6).refs().map(|m| format!("#{m}")).collect();
+                if !maps.is_empty() {
+                    r.attrs.insert("@6".into(), format!("({})", maps.join(",")));
+                }
+                r.class = Some(e.class.clone());
+                r.type_print = Some(p.clone());
+                r.shape_print = Some(s.clone());
+            }
+            continue;
+        }
+        let mut attrs = own_values(e);
+        if !meshes.contains(g) {
+            for k in ["PredefinedType", "OperationType", "PartitioningType"] {
+                attrs.remove(k);
+            }
+        }
+        if attrs.is_empty() {
+            continue;
+        }
+        let r = data.by_guid.entry(g.to_string()).or_default();
+        r.attrs = attrs;
+        r.class = Some(e.class.clone());
+    }
     data.by_guid.retain(|_, r| !r.is_empty());
     (data, kept)
+}
+
+/// The attributes of an object's own entity that go back out as the file
+/// wrote them (#177), by name: Description and ObjectType on any object;
+/// a door's or window's predefined, operation (partitioning) and
+/// user-defined operation (IFC4, 13 attributes); and on another element
+/// its last attribute when it is an enumeration, its predefined type
+/// (IFC2X3's ShapeType on a stair or roof, which IFC4 names the same).
+/// Unset values and NOTDEFINED are left out.
+pub fn own_values(e: &Entity) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let mut put = |name: &str, v: &Value| {
+        let set = match v {
+            Value::Str(s) => !s.is_empty(),
+            Value::Enum(s) => s != "NOTDEFINED",
+            _ => false,
+        };
+        if set {
+            out.insert(name.to_string(), step_text(v));
+        }
+    };
+    put("Description", e.arg(3));
+    put("ObjectType", e.arg(4));
+    let n = e.args.len();
+    match (e.class.as_str(), n) {
+        ("IFCDOOR", 13) => {
+            put("PredefinedType", e.arg(10));
+            put("OperationType", e.arg(11));
+            put("UserDefinedOperationType", e.arg(12));
+        }
+        ("IFCWINDOW", 13) => {
+            put("PredefinedType", e.arg(10));
+            put("PartitioningType", e.arg(11));
+            put("UserDefinedPartitioningType", e.arg(12));
+        }
+        (_, n) if n > 8 => {
+            if let Value::Enum(_) = e.arg(n - 1) {
+                put("PredefinedType", e.arg(n - 1));
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// A type's own values as the file wrote them, `$` and NOTDEFINED among
+/// them, by position (`@3`): Description and ApplicableOccurrence, then
+/// Tag, ElementType and what its class adds (predefined type, a door's
+/// operation...). Its name, property sets and shapes (2, 5, 6) are
+/// CreaBIM's to write (#171).
+pub fn type_values(e: &Entity) -> BTreeMap<String, String> {
+    (3..e.args.len())
+        .filter(|i| !matches!(i, 5 | 6))
+        .map(|i| (format!("@{i}"), step_text(e.arg(i))))
+        .collect()
+}
+
+/// A print of a type's settings: the same settings, the same print. The
+/// export compares it with the one taken on import to know whether the
+/// type was edited since (#171).
+pub fn type_print(t: &creabim_core::ElementType) -> String {
+    print_of(&serde_json::to_string(t).unwrap_or_default())
+}
+
+/// A print of what shapes a type: its settings, without its name,
+/// description or ratings. Changed, the file's shapes and profile set no
+/// longer fit it (#171).
+pub fn shape_print(t: &creabim_core::ElementType) -> String {
+    print_of(&serde_json::to_string(&t.params).unwrap_or_default())
+}
+
+fn print_of(text: &str) -> String {
+    // FNV-1a, 64 bits: stable from build to build, unlike std's hasher
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
 }
 
 /// IfcPropertySet: GlobalId, OwnerHistory, Name, Description, HasProperties.
@@ -230,14 +366,9 @@ pub fn step_text(v: &Value) -> String {
             "({})",
             l.iter().map(step_text).collect::<Vec<_>>().join(",")
         ),
-        Value::Typed(t, inner) => match inner.as_ref() {
-            // several parameters come as a list; one is written bare
-            Value::List(l) => format!(
-                "{t}({})",
-                l.iter().map(step_text).collect::<Vec<_>>().join(",")
-            ),
-            one => format!("{t}({})", step_text(one)),
-        },
+        // a list in a typed value keeps its own brackets:
+        // IFCLINEINDEX((1,2))
+        Value::Typed(t, inner) => format!("{t}({})", step_text(inner)),
     }
 }
 
@@ -355,6 +486,7 @@ mod tests {
              #2=IFCPROPERTYSINGLEVALUE('b',$,IFCBOOLEAN(.T.),$);\n\
              #3=IFCPROPERTYSINGLEVALUE('c',$,IFCLABEL('Ba\\X2\\00E9\\X0\\ton'),$);\n\
              #4=IFCPROPERTYSINGLEVALUE('d',$,IFCREAL(1.5E-05),$);\n\
+             #5=IFCPROPERTYSINGLEVALUE('e',$,IFCLINEINDEX((1,2,3)),$);\n\
              ENDSEC;END-ISO-10303-21;",
         )
         .unwrap();
@@ -363,5 +495,6 @@ mod tests {
         assert_eq!(v(2), "IFCBOOLEAN(.T.)");
         assert_eq!(v(3), "IFCLABEL('Ba\\X2\\00E9\\X0\\ton')");
         assert_eq!(v(4), "IFCREAL(1.5E-5)");
+        assert_eq!(v(5), "IFCLINEINDEX((1,2,3))");
     }
 }

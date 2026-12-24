@@ -368,6 +368,42 @@ impl StepWriter {
         *e = format!("{class}({})", parts.join(","));
     }
 
+    /// The arguments of entity `r` as written, one STEP text each.
+    pub fn args_of(&self, r: Ref) -> Option<Vec<String>> {
+        let e = self.entities.get(r.0.wrapping_sub(1))?;
+        let (_, args) = e.split_once('(')?;
+        let args = args.strip_suffix(')').unwrap_or(args);
+        Some(split_args(args))
+    }
+
+    /// Write entity `r` as class `class`, its arguments as they are.
+    pub fn set_class(&mut self, r: Ref, class: &str) {
+        let Some(e) = self.entities.get_mut(r.0.wrapping_sub(1)) else {
+            return;
+        };
+        let Some((_, args)) = e.split_once('(') else {
+            return;
+        };
+        *e = format!("{class}({args}");
+    }
+
+    /// Set argument `arg` of entity `r` to `value` (STEP text).
+    pub fn set_arg(&mut self, r: Ref, arg: usize, value: &str) {
+        let Some(e) = self.entities.get_mut(r.0.wrapping_sub(1)) else {
+            return;
+        };
+        let Some((class, args)) = e.split_once('(') else {
+            return;
+        };
+        let args = args.strip_suffix(')').unwrap_or(args);
+        let mut parts = split_args(args);
+        let Some(part) = parts.get_mut(arg) else {
+            return;
+        };
+        *part = value.to_string();
+        *e = format!("{class}({})", parts.join(","));
+    }
+
     /// Add properties `refs` to set `set`, after those it has.
     pub fn append_to_set(&mut self, set: usize, refs: &[Ref]) {
         let Some(e) = self.entities.get_mut(set.wrapping_sub(1)) else {

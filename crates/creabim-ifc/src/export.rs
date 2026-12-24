@@ -15,6 +15,9 @@ pub struct ExportOptions {
     pub timestamp: String,
     /// How walls, slabs and roofs go out (MU20).
     pub body: IfcBody,
+    /// The name of the file written, for the header's FILE_NAME
+    /// ("House.ifc"); empty, the project's name with ".ifc".
+    pub file_name: String,
 }
 
 /// How walls, slabs and roofs are written (MU20). Everything else is the
@@ -41,6 +44,7 @@ impl Default for ExportOptions {
             building_name: "Building".into(),
             timestamp: "2026-01-01T00:00:00".into(),
             body: IfcBody::Modelled,
+            file_name: String::new(),
         }
     }
 }
@@ -65,6 +69,25 @@ impl ExportOptions {
             site_name: or(&p.site_name, "Site"),
             building_name: or(&p.building_name, "Building"),
             ..Default::default()
+        }
+    }
+
+    /// Name the header after the file written at `path`: its own name,
+    /// folders left out, so a project called "My Project" saved over
+    /// House.ifc says House.ifc.
+    pub fn written_to(&mut self, path: &str) {
+        self.file_name = std::path::Path::new(path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+    }
+
+    /// The name the header's FILE_NAME gives.
+    pub fn header_file_name(&self) -> String {
+        if self.file_name.trim().is_empty() {
+            format!("{}.ifc", self.project_name)
+        } else {
+            self.file_name.clone()
         }
     }
 }
@@ -1850,7 +1873,7 @@ pub fn export_ifc4_with(
     write_kept(&mut c, model);
     // the relationships and objects kept from that file: types, assemblies,
     // openings, materials, drawings and documents CreaBIM doesn't model
-    crate::export_kept::write(
+    crate::export_kept::write_tied_shaped(
         &mut c.w,
         model,
         &crate::export_kept::Anchors {
@@ -1862,6 +1885,8 @@ pub fn export_ifc4_with(
             axis: c.axis,
             plan: c.footprint,
         },
+        &material_refs,
+        &types_shaped_as_came(model),
     );
 
     tick(total, total, "Writing the file");
@@ -1869,7 +1894,7 @@ pub fn export_ifc4_with(
         "FILE_DESCRIPTION(('ViewDefinition [DesignTransferView]'),'2;1');\n\
          FILE_NAME({},{},(''),(''),{},{},'');\n\
          FILE_SCHEMA(('IFC4'));\n",
-        string(&format!("{}.ifc", opts.project_name)),
+        string(&opts.header_file_name()),
         string(&opts.timestamp),
         string(concat!("CreaBIM ", env!("CARGO_PKG_VERSION"))),
         string("CreaBIM"),
@@ -2709,6 +2734,109 @@ fn is_bonsai_layer_tag(p: &creabim_core::ifcdata::Pset) -> bool {
             .any(|q| q.name == "Engine" && q.value.contains("DumbLayer"))
 }
 
+/// The file's own values on an object's entity (#177), written where
+/// CreaBIM wrote none of its own: an unset Description or ObjectType; and
+/// on an object going out as the class it came in as, a NOTDEFINED
+/// predefined type, and a door's or window's unset operation
+/// (partitioning) with its user-defined name, the two as one.
+fn fill_own_values(c: &mut Ctx, obj: Ref, rec: &creabim_core::ifcdata::Record) {
+    if rec.attrs.is_empty() {
+        return;
+    }
+    let class = c.w.class_of(obj).to_string();
+    if class.ends_with("TYPE") || class.ends_with("STYLE") {
+        return;
+    }
+    let Some(args) = c.w.args_of(obj) else {
+        return;
+    };
+    let unset = |i: usize| {
+        args.get(i)
+            .is_some_and(|a| matches!(a.trim(), "$" | ".NOTDEFINED."))
+    };
+    let mut fill: Vec<(usize, &str)> = Vec::new();
+    for (i, name) in [(3, "Description"), (4, "ObjectType")] {
+        if let Some(v) = rec.attrs.get(name).filter(|_| unset(i)) {
+            fill.push((i, v));
+        }
+    }
+    if rec.class.as_deref() == Some(class.as_str()) {
+        let n = args.len();
+        let pair = match class.as_str() {
+            "IFCDOOR" => Some(("OperationType", "UserDefinedOperationType")),
+            "IFCWINDOW" => Some(("PartitioningType", "UserDefinedPartitioningType")),
+            _ => None,
+        };
+        match pair {
+            Some((op, named)) if n == 13 => {
+                if let Some(v) = rec.attrs.get("PredefinedType").filter(|_| unset(10)) {
+                    fill.push((10, v));
+                }
+                if unset(11) && (rec.attrs.contains_key(op) || rec.attrs.contains_key(named)) {
+                    fill.push((11, rec.attrs.get(op).map_or("$", |s| s.as_str())));
+                    fill.push((12, rec.attrs.get(named).map_or("$", |s| s.as_str())));
+                }
+            }
+            Some(_) => {}
+            None if n > 8 && args[n - 1].trim() == ".NOTDEFINED." => {
+                if let Some(v) = rec.attrs.get("PredefinedType") {
+                    fill.push((n - 1, v));
+                }
+            }
+            None => {}
+        }
+    }
+    for (i, v) in fill {
+        c.w.set_arg(obj, i, v);
+    }
+}
+
+/// A type read from a file goes back as the file wrote it while its
+/// settings are as they came in: its class (an IfcPileType stays one) and
+/// its own values, `$` and NOTDEFINED among them (#171, decision 8). Once
+/// edited, CreaBIM's values stand and the file's fill only what CreaBIM
+/// leaves unset (decision 9). Its name, property sets and shapes are not
+/// touched here.
+fn fill_type_values(c: &mut Ctx, obj: Ref, rec: &creabim_core::ifcdata::Record, as_came: bool) {
+    let Some(file_class) = rec.class.as_deref() else {
+        return;
+    };
+    let class = c.w.class_of(obj).to_string();
+    let Some(args) = c.w.args_of(obj) else {
+        return;
+    };
+    let n = args.len();
+    // another class goes back only where both are written alike: ten
+    // values, the last the predefined type (IfcPileType for IfcFootingType)
+    let renamed = file_class != class
+        && as_came
+        && n == 10
+        && rec.attrs.contains_key("@9")
+        && !rec.attrs.contains_key("@10");
+    if file_class != class && !renamed {
+        return;
+    }
+    let unset = |a: &str| matches!(a.trim(), "$" | ".NOTDEFINED.");
+    let mut fill: Vec<(usize, &str)> = Vec::new();
+    for (k, v) in &rec.attrs {
+        let Some(i) = k.strip_prefix('@').and_then(|i| i.parse::<usize>().ok()) else {
+            continue;
+        };
+        if i < 3 || i >= n || matches!(i, 5 | 6) {
+            continue;
+        }
+        if as_came || (unset(&args[i]) && !unset(v)) {
+            fill.push((i, v));
+        }
+    }
+    for (i, v) in fill {
+        c.w.set_arg(obj, i, v);
+    }
+    if renamed {
+        c.w.set_class(obj, file_class);
+    }
+}
+
 /// The property sets and classification references kept from the file a
 /// project was read from ([`creabim_core::ifcdata`]), written back on the
 /// objects still in it. A set is written once and given to every object
@@ -2716,6 +2844,23 @@ fn is_bonsai_layer_tag(p: &creabim_core::ifcdata::Pset) -> bool {
 /// of the same name on an object already (a common set carrying the
 /// phase's Status), its values stand (the model is the newer word) and the
 /// file's other properties are added to it.
+/// The types read from a file whose shape is as it came in, by GlobalId:
+/// their shapes and profile set go back as the file wrote them (#171).
+fn types_shaped_as_came(model: &Model) -> std::collections::HashSet<String> {
+    let data = model.ifc_data();
+    model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            ElementKind::ElementType(t) => {
+                let g = e.id.ifc_guid();
+                let came = data.get(&g)?.shape_print.as_deref()?;
+                (came == crate::import::ifcdata::shape_print(t)).then_some(g)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 fn write_kept(c: &mut Ctx, model: &Model) {
     use creabim_core::ifcdata::{ClassRef, Pset};
     let data = model.ifc_data();
@@ -2747,10 +2892,26 @@ fn write_kept(c: &mut Ctx, model: &Model) {
     let mut sets: Vec<(&Pset, Vec<Ref>)> = Vec::new();
     let mut set_at: HashMap<String, usize> = HashMap::new();
     let mut classes: Vec<(&ClassRef, Vec<Ref>)> = Vec::new();
+    // the types, by their settings now: as they came in, or edited (#171)
+    let prints: HashMap<String, String> = model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            ElementKind::ElementType(t) => {
+                Some((e.id.ifc_guid(), crate::import::ifcdata::type_print(t)))
+            }
+            _ => None,
+        })
+        .collect();
     for (guid, rec) in &data.by_guid {
         let Some(&obj) = written.get(&string(guid)) else {
             continue;
         };
+        match prints.get(guid) {
+            Some(p) if rec.type_print.is_some() => {
+                fill_type_values(c, obj, rec, rec.type_print.as_deref() == Some(p.as_str()))
+            }
+            _ => fill_own_values(c, obj, rec),
+        }
         for p in &rec.psets {
             // never a Bonsai tag CreaBIM doesn't honour: a layered element
             // Bonsai rebuilds from its layer set, on one going out without
@@ -3186,6 +3347,34 @@ mod project_tests {
         assert_eq!(o.project_name, "Maple Lane House");
         assert_eq!(o.site_name, "Plot 4");
         assert_eq!(o.building_name, "House");
+    }
+
+    #[test]
+    fn the_header_names_the_file_written() {
+        let model = creabim_core::Model::new();
+        let header = |o: &ExportOptions| {
+            let ifc = export_ifc4(&model, o);
+            let line = ifc.lines().find(|l| l.starts_with("FILE_NAME(")).unwrap();
+            line.to_string()
+        };
+        let mut o = ExportOptions {
+            project_name: "My Project".into(),
+            ..Default::default()
+        };
+        // no file given: the project's name, as before
+        assert!(header(&o).starts_with("FILE_NAME('My Project.ifc',"));
+        // saved over House.ifc: the header says House.ifc, the project
+        // keeps its own name
+        o.written_to("C:/repo/_Model/House.ifc");
+        assert_eq!(o.file_name, "House.ifc");
+        assert!(
+            header(&o).starts_with("FILE_NAME('House.ifc',"),
+            "{}",
+            header(&o)
+        );
+        assert!(export_ifc4(&model, &o).contains("'My Project'"));
+        o.written_to("relative.ifc");
+        assert_eq!(o.header_file_name(), "relative.ifc");
     }
 
     #[test]

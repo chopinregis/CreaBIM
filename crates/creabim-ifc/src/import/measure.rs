@@ -281,10 +281,8 @@ fn step(v: &Value) -> String {
     match v {
         Value::Ref(r) => format!("#{r}"),
         Value::List(l) => format!("({})", l.iter().map(step).collect::<Vec<_>>().join(",")),
-        Value::Typed(t, inner) => match inner.as_ref() {
-            Value::List(l) => format!("{t}({})", l.iter().map(step).collect::<Vec<_>>().join(",")),
-            one => format!("{t}({})", step(one)),
-        },
+        // a list in it keeps its own brackets: IFCLINEINDEX((1,2))
+        Value::Typed(t, inner) => format!("{t}({})", step(inner)),
         other => super::ifcdata::step_text(other),
     }
 }
@@ -364,6 +362,13 @@ mod tests {
         }
         let count = Value::Typed("IFCCOUNTMEASURE".into(), Box::new(Value::Real(3.0)));
         assert_eq!(value(&count, &FEET), count);
+    }
+
+    #[test]
+    fn a_list_in_a_typed_value_keeps_its_brackets() {
+        let l = Value::List(vec![Value::Int(1), Value::Int(2)]);
+        let v = Value::Typed("IFCLINEINDEX".into(), Box::new(l));
+        assert_eq!(step(&v), "IFCLINEINDEX((1,2))");
     }
 
     #[test]

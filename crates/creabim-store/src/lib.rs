@@ -433,6 +433,10 @@ fn write_ifc_data(conn: &Connection, data: &creabim_core::ifcdata::IfcData) -> R
         let row = StoredRecord {
             sets,
             classes: r.classes.clone(),
+            attrs: r.attrs.clone(),
+            class: r.class.clone(),
+            type_print: r.type_print.clone(),
+            shape_print: r.shape_print.clone(),
         };
         add_row.execute(params![guid, to_json(&row)?])?;
     }
@@ -474,6 +478,17 @@ struct StoredRecord {
     sets: Vec<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     classes: Vec<creabim_core::ifcdata::ClassRef>,
+    /// The file's own values on the object's entity (CreaBIM #177).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    attrs: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    class: Option<String>,
+    /// A type's settings as they came in (CreaBIM #171).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    type_print: Option<String>,
+    /// What shapes a type, as it came in (CreaBIM #171).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shape_print: Option<String>,
 }
 
 fn read_ifc_data(conn: &Connection) -> Result<creabim_core::ifcdata::IfcData> {
@@ -524,6 +539,10 @@ fn read_ifc_data(conn: &Connection) -> Result<creabim_core::ifcdata::IfcData> {
             Record {
                 psets,
                 classes: stored.classes,
+                attrs: stored.attrs,
+                class: stored.class,
+                type_print: stored.type_print,
+                shape_print: stored.shape_print,
             },
         );
     }

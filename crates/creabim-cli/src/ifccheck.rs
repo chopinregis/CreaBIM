@@ -9,6 +9,7 @@
 
 use creabim_core::{Document, ElementKind, Model, Transaction};
 use creabim_ifc::census::{Census, Measure};
+use creabim_ifc::entity_diff::{self, EntityDiff};
 use creabim_ifc::step_read::parse;
 use creabim_ifc::{export_ifc4, import_ifc, ExportOptions};
 use std::collections::HashMap;
@@ -37,9 +38,15 @@ pub struct Run {
     pub ids_kept: usize,
     pub records_same: usize,
     pub records: usize,
+    /// The source against CreaBIM's export, record by record by `#id`
+    /// ([`entity_diff`]): what a save with no edits changes.
+    pub save_diff: EntityDiff,
     /// The one-edit test: the edited element, lines in the file, lines
     /// changed by the edit.
     pub edit: Option<(String, usize, usize)>,
+    /// The one-edit test by `#id`: the export before the edit against the
+    /// export after it.
+    pub edit_diff: Option<EntityDiff>,
     /// Geometry after export and import again: elements compared, gone,
     /// moved or resized more than 1 mm, and the largest difference (m).
     pub geometry: (usize, usize, usize, f64),
@@ -268,6 +275,49 @@ pub fn run(args: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+/// `creabim ifc-diff <a.ifc> <b.ifc> [--short] [--objects N]`: what
+/// changed between two IFC files, record by record by `#id`, as ifcmerge
+/// sees it. `--short` prints only `+added −removed ~modified`.
+pub fn diff_command(args: &[&str]) -> Result<(), String> {
+    let mut files: Vec<&str> = vec![];
+    let mut short = false;
+    let mut max = 40;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match *a {
+            "--short" => short = true,
+            "--objects" => {
+                max = it
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or("--objects needs a number")?
+            }
+            f => files.push(f),
+        }
+    }
+    let [a, b] = files[..] else {
+        return Err("usage: creabim ifc-diff <a.ifc> <b.ifc> [--short] [--objects N]".into());
+    };
+    println!("{}", diff_files(a, b, short, max)?);
+    Ok(())
+}
+
+/// The text `ifc-diff` prints for two files.
+fn diff_files(a: &str, b: &str, short: bool, max: usize) -> Result<String, String> {
+    let read = |f: &str| std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"));
+    let d = entity_diff::diff_text(&read(a)?, &read(b)?).map_err(|e| e.to_string())?;
+    Ok(if short {
+        d.summary()
+    } else {
+        format!(
+            "## {} → {}\n\n{}",
+            name(a),
+            name(b),
+            entity_diff::report(&d, max)
+        )
+    })
+}
+
 const ROW: &str = "@@ifc-check-row@@";
 
 fn is_failure(r: &Run) -> bool {
@@ -383,7 +433,9 @@ fn failed(file: &str, e: &str) -> Run {
         ids_kept: 0,
         records_same: 0,
         records: 0,
+        save_diff: EntityDiff::default(),
         edit: None,
+        edit_diff: None,
         geometry: (0, 0, 0, 0.0),
         geometry_worst: vec![],
         reference: None,
@@ -452,6 +504,7 @@ pub fn check(path: &str) -> Result<Run, String> {
             .count()
     };
     let export_noise = line_diff(&out, &export_ifc4(doc.model(), &opts()));
+    let save_diff = entity_diff::diff(&source, &written);
 
     // the one-edit test: one wall 100 mm taller
     let wall = doc
@@ -469,9 +522,12 @@ pub fn check(path: &str) -> Result<Run, String> {
             .ok()
             .map(|_| {
                 let edited = export_ifc4(doc.model(), &opts());
-                (label, out.lines().count(), line_diff(&out, &edited))
+                let by_id = entity_diff::diff_text(&out, &edited).ok();
+                (label, out.lines().count(), line_diff(&out, &edited), by_id)
             })
     });
+    let edit_diff = edit.as_ref().and_then(|e| e.3.clone());
+    let edit = edit.map(|(what, lines, changed, _)| (what, lines, changed));
 
     // geometry: import the export again and compare each element's box
     let (geometry, geometry_worst) = match import_ifc(&out) {
@@ -509,7 +565,9 @@ pub fn check(path: &str) -> Result<Run, String> {
         ids_kept,
         records_same,
         records: source.entities.len(),
+        save_diff,
         edit,
+        edit_diff,
         geometry,
         geometry_worst,
         reference: reference_diff(path, &m1),
@@ -664,11 +722,27 @@ pub fn report(r: &Run) -> String {
         r.records_same,
         pct(r.records_same)
     );
+    let d = &r.save_diff;
+    let _ = writeln!(
+        s,
+        "- Saved with no edits, by `#id` (the file against CreaBIM's export): {}, {} the same; {} of {} objects with a GlobalId on another `#id`; {} of the modified ids hold something else; {} new ids at or below the file's highest",
+        d.summary(),
+        d.same,
+        d.renumbered,
+        d.elements_in_both,
+        d.reused,
+        d.added_below_top
+    );
     match &r.edit {
         Some((what, lines, changed)) => {
+            let by_id = r
+                .edit_diff
+                .as_ref()
+                .map(|d| format!("; by `#id` {}", d.summary()))
+                .unwrap_or_default();
             let _ = writeln!(
                 s,
-                "- One edit ({what} 100 mm taller): {changed} of {lines} lines changed"
+                "- One edit ({what} 100 mm taller): {changed} of {lines} lines changed{by_id}"
             );
         }
         None => {
@@ -739,13 +813,16 @@ pub fn report(r: &Run) -> String {
     s
 }
 
+/// The summary table's columns after File and Schema.
+const COLUMNS: usize = 21;
+
 fn header() -> String {
     let mut s = String::new();
     let _ = writeln!(
         s,
-        "| File | Schema | Objects | Imported (meshes) | GlobalIds kept | Psets kept | Props kept (same value) | Class. | Groups | Docs | Drawings | Sheets | Types | Storeys | Hosted D/W | .creabim | ids kept | Records same | Export noise | One edit | Shape | Import / export s |"
+        "| File | Schema | Objects | Imported (meshes) | GlobalIds kept | Psets kept | Props kept (same value) | Class. | Groups | Docs | Drawings | Sheets | Types | Storeys | Hosted D/W | .creabim | ids kept | Records same | No-edit save by #id | Export noise | One edit | Shape | Import / export s |"
     );
-    let _ = writeln!(s, "|---|---|{}", "---:|".repeat(20));
+    let _ = writeln!(s, "|---|---|{}", "---:|".repeat(COLUMNS));
     s
 }
 
@@ -766,7 +843,12 @@ pub fn row(r: &Run) -> String {
     };
     let mut s = String::new();
     if is_failure(r) {
-        return format!("| {} | {} |{}", name(&r.file), r.schema, " |".repeat(20));
+        return format!(
+            "| {} | {} |{}",
+            name(&r.file),
+            r.schema,
+            " |".repeat(COLUMNS)
+        );
     }
     let props = r
         .measures
@@ -801,7 +883,7 @@ pub fn row(r: &Run) -> String {
     );
     let _ = writeln!(
         s,
-        "| {} | {} | {} | {} ({}) | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {}/{} ok | {:.2} / {:.2} |",
+        "| {} | {} | {} | {} ({}) | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {}/{} ok | {:.2} / {:.2} |",
         name(&r.file),
         r.schema,
         r.source_objects,
@@ -821,6 +903,7 @@ pub fn row(r: &Run) -> String {
         store,
         ids_kept,
         records_same,
+        r.save_diff.summary(),
         r.export_noise,
         edit,
         n - gone - off,
@@ -840,5 +923,71 @@ mod tests {
         assert_eq!(line_diff("a\nb\nc", "a\nb\nc"), 0);
         assert_eq!(line_diff("a\nb\nc", "a\nB\nc"), 2);
         assert_eq!(line_diff("a\nb", "b\na"), 0);
+    }
+
+    /// The header, a failure's row and a checked file's row have as many
+    /// columns as each other.
+    #[test]
+    fn the_table_rows_line_up_with_the_header() {
+        let cols = |s: &str| s.lines().next().unwrap().matches('|').count();
+        let head = header();
+        let line2 = head.lines().nth(1).unwrap();
+        assert_eq!(cols(&head), line2.matches('|').count());
+        assert_eq!(cols(&row(&failed("x.ifc", "FAILED: no"))), cols(&head));
+        let mut ok = failed("x.ifc", "IFC4");
+        ok.geometry = (3, 1, 1, 0.0);
+        assert_eq!(cols(&row(&ok)), cols(&head));
+    }
+
+    /// The bench's own fixture, written back by CreaBIM: a fresh export
+    /// renumbers what it writes, and `ifc-check` says so by `#id`.
+    #[test]
+    fn a_no_edit_save_is_measured_by_id() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../creabim-ifc/fixtures/bench/carried-data.ifc"
+        );
+        let r = check(path).unwrap();
+        let d = &r.save_diff;
+        assert!(d.elements_in_both > 0, "{d:?}");
+        assert_eq!(
+            d.same + d.modified + d.removed,
+            r.records,
+            "every source record is the same, modified or removed"
+        );
+        assert!(report(&r).contains(&format!(
+            "by `#id` (the file against CreaBIM's export): {}",
+            d.summary()
+        )));
+        assert!(row(&r).contains(&format!("| {} |", d.summary())));
+    }
+
+    #[test]
+    fn ifc_diff_reads_two_files() {
+        let dir = std::env::temp_dir().join(format!("creabim-ifc-diff-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = |n: &str, data: &str| {
+            let p = dir.join(n);
+            std::fs::write(
+                &p,
+                format!("ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n{data}\nENDSEC;\nEND-ISO-10303-21;\n"),
+            )
+            .unwrap();
+            p.to_string_lossy().into_owned()
+        };
+        let a = f(
+            "a.ifc",
+            "#1=IFCCARTESIANPOINT((0.,0.,0.));\n#2=IFCDIRECTION((1.,0.,0.));",
+        );
+        let b = f(
+            "b.ifc",
+            "#1=IFCCARTESIANPOINT((0.,0.,1.));\n#3=IFCDIRECTION((0.,1.,0.));",
+        );
+        assert_eq!(diff_files(&a, &b, true, 0).unwrap(), "+1 −1 ~1");
+        let long = diff_files(&a, &b, false, 10).unwrap();
+        assert!(long.starts_with("## a.ifc → b.ifc"), "{long}");
+        assert!(long.contains("| IFCDIRECTION | 1 | 1 | 0 |"), "{long}");
+        assert!(diff_files(&a, &dir.join("none.ifc").to_string_lossy(), true, 0).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
