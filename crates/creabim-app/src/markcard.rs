@@ -922,7 +922,7 @@ impl CreaBimApp {
         self.recent.add(path);
         self.path = with_extension(path, "creabim");
         self.status = format!(
-            "Opened {} ({}): {n} elements{}. Save keeps it as {}.",
+            "Opened {} ({}): {n} elements{}. Save suggests {}.",
             file_label(path),
             imported.schema,
             if warnings > 0 {

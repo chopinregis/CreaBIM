@@ -140,7 +140,19 @@ impl CreaBimApp {
             std::task::Poll::Ready(picked) => picked,
         };
         let result = picked.map(|file| {
-            let was = std::mem::replace(&mut self.path, file.path().display().to_string());
+            // Only the selected file went through the picker's overwrite check.
+            let path = file.path().to_str().ok_or("Choose a valid project name.")?;
+            if !path.to_ascii_lowercase().ends_with(".creabim") {
+                return Err("Try again with a file name ending in .creabim.".into());
+            }
+            // A moved project may have left its time book behind.
+            if !file.path().exists()
+                && crate::projecttime::book_path(path)
+                    .is_some_and(|book| book.symlink_metadata().is_ok())
+            {
+                return Err("A time file already uses this name. Choose another name.".into());
+            }
+            let was = std::mem::replace(&mut self.path, path.to_string());
             let result = self.save_file();
             if result.is_err() {
                 self.path = was;
@@ -169,9 +181,10 @@ impl CreaBimApp {
         ctx.request_repaint();
     }
 
-    /// The project has no file yet: Save asks where.
-    fn never_saved(&self) -> bool {
-        !std::path::Path::new(&self.path).exists()
+    /// On close, ask where to save a new project or one whose file is gone.
+    /// A new project's suggested name may belong to another file.
+    fn needs_path_on_close(&self) -> bool {
+        self.saved_revision.is_none() || !std::path::Path::new(&self.path).exists()
     }
 
     /// The Save the changes window's state, for its page.
@@ -181,7 +194,7 @@ impl CreaBimApp {
             .and_then(|n| n.to_str())
             .unwrap_or("project.creabim")
             .to_string();
-        let fresh = self.never_saved()
+        let fresh = self.needs_path_on_close()
             && !matches!(self.close_state, CloseState::Saved(_))
             && !matches!(
                 &self.close_state,
@@ -277,7 +290,7 @@ impl CreaBimApp {
                     ctx.request_repaint_after(soon);
                     return;
                 }
-                if self.never_saved() || retry.is_some() {
+                if self.needs_path_on_close() || retry.is_some() {
                     self.request_save_as(SaveAsAfter::WebClose { since, retry });
                     return;
                 }
@@ -396,12 +409,11 @@ impl CreaBimApp {
         }
         if save {
             // where it has a file already, there; otherwise Save as asks
-            if std::path::Path::new(&self.path).exists() {
-                self.save();
-            } else {
+            if self.needs_path_on_close() {
                 self.request_save_as(SaveAsAfter::ClassicClose);
                 return;
             }
+            self.save();
             if self.unsaved() {
                 // the save was cancelled or failed: the project stays open
                 self.close_ask = false;
@@ -1579,6 +1591,101 @@ mod close_tests {
         app.path = dir.join("Terrace house.creabim").display().to_string();
         app.save_file().unwrap();
         (app, dir)
+    }
+
+    #[test]
+    fn first_save_asks_where_and_only_remembers_a_successful_choice() {
+        let ctx = egui::Context::default();
+        let (mut app, dir) = saved_app("first-save");
+        app.run_action(&ctx, "new.empty");
+        let suggested = dir.join(&app.path);
+        app.path = suggested.display().to_string();
+
+        app.run_action(&ctx, "save");
+        assert!(!suggested.exists(), "Save wrote the suggested file");
+        assert!(app.save_as_dialog.is_some());
+        app.save_as_step(&ctx, |_| Box::pin(std::future::ready(None)));
+        assert!(app.unsaved() && !suggested.exists());
+
+        let blocked = dir.join("blocked.creabim");
+        std::fs::create_dir(&blocked).unwrap();
+        app.save();
+        assert!(app.save_as_dialog.is_some());
+        app.save_as_step(&ctx, |_| Box::pin(std::future::ready(Some(blocked.into()))));
+        assert_eq!(app.path, suggested.display().to_string());
+        assert!(app.unsaved());
+
+        let chosen = dir.join("plans").join("Untitled.creabim");
+        std::fs::create_dir(chosen.parent().unwrap()).unwrap();
+        app.save();
+        app.save_as_step(&ctx, |_| {
+            Box::pin(std::future::ready(Some(chosen.clone().into())))
+        });
+        assert!(chosen.is_file() && !app.unsaved());
+        // Untitled is now the chosen file, even after reopening it.
+        for levels in [3, 4] {
+            app.run_action(&ctx, "level.add");
+            app.save();
+            assert!(app.save_as_dialog.is_none() && !app.unsaved());
+            let saved = creabim_store::open(&chosen).unwrap();
+            assert_eq!(saved.model().levels().count(), levels);
+            app.open_path(chosen.to_str().unwrap());
+        }
+        assert!(!suggested.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn first_save_leaves_an_unrelated_file_with_the_suggested_name_alone() {
+        let ctx = egui::Context::default();
+        let (mut app, dir) = saved_app("first-save-existing");
+        app.run_action(&ctx, "new.empty");
+        let other = dir.join(&app.path);
+        app.path = other.display().to_string();
+        std::fs::write(&other, b"another project").unwrap();
+
+        app.save();
+        assert!(app.save_as_dialog.is_some());
+        assert_eq!(std::fs::read(&other).unwrap(), b"another project");
+        app.save_as_step(&ctx, |_| Box::pin(std::future::ready(None)));
+        assert_eq!(app.close_state_json()["fresh"], true);
+        app.close_ask = true;
+        app.close_do(&ctx, "save");
+        std::thread::sleep(Duration::from_millis(60));
+        app.close_step(&ctx);
+        assert!(app.save_as_dialog.is_some());
+        assert_eq!(std::fs::read(&other).unwrap(), b"another project");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn first_save_does_not_replace_a_file_the_picker_did_not_confirm() {
+        let ctx = egui::Context::default();
+        let (mut app, dir) = saved_app("first-save-extension");
+        app.run_action(&ctx, "new.empty");
+        let other = dir.join("house.creabim");
+        std::fs::write(&other, b"another project").unwrap();
+        let time = dir.join("old.creabim-time");
+        std::fs::write(&time, b"previous time entries").unwrap();
+        for name in ["old.creabim", "house.draft", "house", "house.json", "new"] {
+            app.save();
+            assert!(app.save_as_dialog.is_some());
+            let picked = dir.join(name);
+            app.save_as_step(&ctx, |_| {
+                Box::pin(std::future::ready(Some(picked.clone().into())))
+            });
+            assert_eq!(std::fs::read(&time).unwrap(), b"previous time entries");
+            assert!(app.unsaved(), "{name} should not have been saved");
+            assert_eq!(app.path, "Untitled.creabim");
+            assert!(!picked.exists());
+            assert_eq!(std::fs::read(&other).unwrap(), b"another project");
+        }
+        app.save();
+        app.save_as_step(&ctx, |_| {
+            Box::pin(std::future::ready(Some(dir.join("new.CreaBIM").into())))
+        });
+        assert!(dir.join("new.CreaBIM").is_file() && !app.unsaved());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
