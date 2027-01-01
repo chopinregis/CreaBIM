@@ -19,6 +19,8 @@ pub(super) struct TypesUi {
     pub open: bool,
     /// The type being edited.
     current: Option<ElementId>,
+    /// The search over the list: names containing it, any case.
+    filter: String,
 }
 
 /// What a click asks for, done once the window or panel is drawn.
@@ -1133,14 +1135,20 @@ impl CreaBimApp {
             .default_size([720.0, (area.height() - 40.0).clamp(360.0, 620.0)])
             .min_width(600.0)
             .collapsible(false)
-            .show(ctx, |ui| self.types_body(ui, &mut asks));
+            .show(ctx, |ui| {
+                // the search sits at the top of the list; taken out while
+                // the window draws, which only reads the rest
+                let mut filter = std::mem::take(&mut self.types.filter);
+                self.types_body(ui, &mut filter, &mut asks);
+                self.types.filter = filter;
+            });
         self.types.open = open;
         for ask in asks {
             self.run_types(ask);
         }
     }
 
-    fn types_body(&self, ui: &mut egui::Ui, asks: &mut Vec<TypeAsk>) {
+    fn types_body(&self, ui: &mut egui::Ui, filter: &mut String, asks: &mut Vec<TypeAsk>) {
         let model = self.doc.model();
         let all = types::types(model);
         let current = self
@@ -1155,20 +1163,30 @@ impl CreaBimApp {
                 (t.category(), t.is_curtain())
             });
         let object = group.0 == TypeCategory::Object;
-        crate::library::frame(
+        let f = filter.trim().to_lowercase();
+        crate::library::frame_find(
             ui,
             "types",
             crate::library::LIST_WIDTH,
+            (filter, "Find a type"),
             asks,
             |ui, asks| {
                 for (heading, cat, curtain) in GROUPS {
                     let items: Vec<_> = all
                         .iter()
-                        .filter(|(_, _, t)| t.category() == cat && t.is_curtain() == curtain)
+                        .filter(|(_, n, t)| {
+                            t.category() == cat
+                                && t.is_curtain() == curtain
+                                && (f.is_empty() || n.to_lowercase().contains(&f))
+                        })
                         .collect();
+                    // a search leaves out the groups with no match
+                    if items.is_empty() && !f.is_empty() {
+                        continue;
+                    }
                     let open = crate::library::group(ui, "types", heading, items.len());
-                    // the rows fold smoothly (AMD-017)
-                    crate::props::fold(ui, open, |ui| {
+                    // the rows fold smoothly (AMD-017); a search shows them all
+                    crate::props::fold(ui, open || !f.is_empty(), |ui| {
                         for (id, name, t) in items {
                             let n = types::instances(model, *id).len();
                             let note = if n > 0 { n.to_string() } else { String::new() };
@@ -1180,6 +1198,10 @@ impl CreaBimApp {
                             }
                         }
                     });
+                }
+                if !f.is_empty() && all.iter().all(|(_, n, _)| !n.to_lowercase().contains(&f)) {
+                    ui.add_space(6.0);
+                    ui.weak("No type matches the search.");
                 }
             },
             |ui, asks| {

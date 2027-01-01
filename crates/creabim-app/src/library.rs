@@ -23,7 +23,25 @@ pub fn frame<S>(
     editor: impl FnOnce(&mut Ui, &mut S),
 ) {
     fit(ui, |ui| {
-        frame_in(ui, salt, list_width, state, list, bar, editor)
+        frame_in(ui, salt, list_width, None, state, list, bar, editor)
+    });
+}
+
+/// [`frame`] with a search field at the top of the list column, over
+/// the list and in its width, so it takes no row of the window.
+#[allow(clippy::too_many_arguments)]
+pub fn frame_find<S>(
+    ui: &mut Ui,
+    salt: &str,
+    list_width: f32,
+    find: (&mut String, &str),
+    state: &mut S,
+    list: impl FnOnce(&mut Ui, &mut S),
+    bar: impl FnOnce(&mut Ui, &mut S),
+    editor: impl FnOnce(&mut Ui, &mut S),
+) {
+    fit(ui, |ui| {
+        frame_in(ui, salt, list_width, Some(find), state, list, bar, editor)
     });
 }
 
@@ -45,10 +63,12 @@ pub fn fit<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     r
 }
 
+#[allow(clippy::too_many_arguments)]
 fn frame_in<S>(
     ui: &mut Ui,
     salt: &str,
     list_width: f32,
+    find: Option<(&mut String, &str)>,
     state: &mut S,
     list: impl FnOnce(&mut Ui, &mut S),
     bar: impl FnOnce(&mut Ui, &mut S),
@@ -60,7 +80,17 @@ fn frame_in<S>(
         ui.vertical(|ui| {
             ui.set_width(list_width);
             ui.set_max_height(height);
-            let bar_h = ui.spacing().interact_size.y + 16.0;
+            let mut bar_h = ui.spacing().interact_size.y + 16.0;
+            if let Some((text, hint)) = find {
+                let top = ui.cursor().top();
+                crate::props::text_field(
+                    ui,
+                    egui::TextEdit::singleline(text).hint_text(hint),
+                    f32::INFINITY,
+                );
+                ui.add_space(4.0);
+                bar_h += ui.cursor().top() - top;
+            }
             egui::ScrollArea::vertical()
                 .id_salt((salt, "list"))
                 .max_height(height - bar_h)
