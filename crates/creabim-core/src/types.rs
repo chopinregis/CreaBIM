@@ -205,6 +205,10 @@ pub struct WallType {
     pub material: Option<ElementId>,
     #[serde(default, skip_serializing_if = "LocationLine::is_centre")]
     pub location: LocationLine,
+    /// The location line's offset past `location`, toward the exterior
+    /// (see [`crate::Wall::location_offset`]).
+    #[serde(default, skip_serializing_if = "crate::element::is_zero_f64")]
+    pub location_offset: f64,
     /// The height new walls of the type are drawn at; none takes their
     /// level's height. Only new walls take it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -548,6 +552,7 @@ pub fn from_instance(e: &Element) -> Option<TypeParams> {
             assembly: w.assembly,
             material: w.material,
             location: w.location,
+            location_offset: w.location_offset,
             height: None,
             curtain: w.curtain.clone(),
             screen: None,
@@ -617,7 +622,10 @@ pub fn differences(params: &TypeParams, kind: &ElementKind) -> Vec<Param> {
                 );
             }
             flag(Param::Material, t.material != w.material);
-            flag(Param::Location, t.location != w.location);
+            flag(
+                Param::Location,
+                t.location != w.location || !near(t.location_offset, w.location_offset),
+            );
         }
         (TypeParams::Door(t) | TypeParams::Window(t), ElementKind::Opening(o)) => {
             flag(Param::Width, !near(t.width, o.width));
@@ -695,6 +703,7 @@ pub fn apply(model: &Model, params: &TypeParams, e: &mut Element, keep: &[Param]
             }
             if set(Param::Location) {
                 w.location = t.location;
+                w.location_offset = t.location_offset;
             }
         }
         (TypeParams::Door(t) | TypeParams::Window(t), ElementKind::Opening(o)) => {
@@ -1041,6 +1050,7 @@ fn wall(thickness: f64, assembly: Option<ElementId>) -> TypeParams {
         assembly,
         material: None,
         location: LocationLine::Centre,
+        location_offset: 0.0,
         height: None,
         curtain: None,
         screen: None,
@@ -1070,6 +1080,7 @@ fn curtain(vertical: GridRule, horizontal: GridRule, panel: PanelKind) -> TypePa
         assembly: None,
         material: None,
         location: LocationLine::Centre,
+        location_offset: 0.0,
         height: None,
         curtain: Some(c),
         screen: None,

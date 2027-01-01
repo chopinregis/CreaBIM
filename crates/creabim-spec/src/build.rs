@@ -841,6 +841,7 @@ fn element_type(c: &mut Ctx, t: &f::Type, at: &Path) {
                 .location
                 .map(|l| location(l, t.boundary))
                 .unwrap_or_default();
+            w.location_offset = t.location_offset.map_or(0.0, |o| c.l(o));
             w.height = t.height.map(|h| c.l(h));
             w.curtain = None;
             w.screen = t.screen.as_ref().map(|s| {
@@ -999,6 +1000,9 @@ fn wall(c: &mut Ctx, w: &f::Wall, at: &Path) {
     }
     if let Some(l) = w.location {
         wall.location = location(l, w.boundary);
+    }
+    if let Some(o) = w.location_offset {
+        wall.location_offset = c.l(o);
     }
     wall.flip = w.flip;
     wall.attach_top = attach;

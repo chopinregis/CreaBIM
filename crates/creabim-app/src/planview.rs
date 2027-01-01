@@ -400,6 +400,9 @@ pub struct PlanState {
     /// The line new walls are drawn along, and which side their exterior
     /// is on (the right of the direction drawn, or flipped its left).
     pub wall_location: creabim_core::LocationLine,
+    /// How far past `wall_location` new walls' location line lies,
+    /// toward their exterior (see [`Wall::location_offset`]).
+    pub wall_location_offset: f64,
     pub wall_flip: bool,
     /// What the Wall tool draws (MU40): 0 straight, 1 an arc (start, end,
     /// then a point it passes through), 2 a circle (centre, then radius).
@@ -709,6 +712,7 @@ impl Default for PlanState {
             pending: None,
             wall_thickness: 0.2,
             wall_location: Default::default(),
+            wall_location_offset: 0.0,
             wall_flip: false,
             wall_shape: 0,
             wall_arc_end: None,
@@ -2471,6 +2475,8 @@ pub fn show(
             if status.is_some() {
                 state.status = status;
             }
+            // every selected wall's location line, not only the active one's
+            handles::draw_location_lines(doc.model(), &painter, &input, &selection.others);
             // a corner palette's Mirror or Scale (MU142)
             if let Some(c) = handles::take_palette_command() {
                 match c.modal() {
@@ -4156,6 +4162,7 @@ pub fn new_wall(
     let height = model.level(level).map_or(3.0, |l| l.height);
     let mut w = Wall::new(level, a, b, state.wall_thickness, height);
     w.location = state.wall_location;
+    w.location_offset = state.wall_location_offset;
     // the wall type in use sets its thickness, location line and grid
     let typed = state.typed(model, Element::new("Wall", ElementKind::Wall(w.clone())));
     if let ElementKind::Wall(tw) = typed.kind {
@@ -5015,6 +5022,7 @@ fn section_tool(
                         assembly: None,
                         flip: false,
                         location: Default::default(),
+                        location_offset: 0.0,
                         top: Default::default(),
                         disallow_join: [false; 2],
                         attach_top: vec![],
@@ -5961,7 +5969,7 @@ fn refresh_snaps(
     if !fresh {
         let _p = crate::app::Perf::new("plan snaps: build");
         let mut s = Snapper::from_drawing(&plan.items, &[]);
-        s.add_underlay_centres(model, view);
+        s.add_wall_axes(model, view);
         // an object's middle and centre lines, in a plan of its level
         if let Some(ElementKind::View(v)) = model.get(view).map(|e| &e.kind) {
             if let creabim_core::ViewKind::Plan { level, .. } = v.kind {

@@ -235,7 +235,10 @@ fn set(src: &Element, dst: &mut Element, g: Group) {
                 b.base_offset = a.base_offset;
                 b.top = a.top;
             }
-            Group::Location => b.location = a.location,
+            Group::Location => {
+                b.location = a.location;
+                b.location_offset = a.location_offset;
+            }
             _ => {}
         },
         (ElementKind::Slab(a), ElementKind::Slab(b)) => match g {
@@ -409,7 +412,13 @@ pub fn value(model: &Model, e: &Element, g: Group) -> String {
         (Group::Height, ElementKind::Column(c)) => {
             c.height.map_or_else(|| "To the level".into(), mm)
         }
-        (Group::Location, ElementKind::Wall(w)) => crate::walls::location_label(model, w),
+        (Group::Location, ElementKind::Wall(w)) => {
+            let l = crate::walls::location_label(model, w);
+            match w.location_offset {
+                o if o.abs() < 1e-9 => l,
+                o => format!("{l}, {} {}", mm(o.abs()), if o > 0.0 { "out" } else { "in" }),
+            }
+        }
         (Group::Offset, ElementKind::Slab(s)) => mm(s.top_offset),
         (Group::Finishes, ElementKind::Room(r)) => {
             let f: Vec<&str> = [&r.floor_finish, &r.wall_finish, &r.ceiling_finish]

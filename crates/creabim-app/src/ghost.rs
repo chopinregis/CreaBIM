@@ -62,6 +62,7 @@ fn scratch_state(state: &PlanState) -> PlanState {
     st.boxed = state.boxed;
     st.wall_thickness = state.wall_thickness;
     st.wall_location = state.wall_location;
+    st.wall_location_offset = state.wall_location_offset;
     st.wall_flip = state.wall_flip;
     st
 }

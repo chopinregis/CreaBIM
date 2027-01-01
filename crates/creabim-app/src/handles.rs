@@ -1071,8 +1071,11 @@ pub fn draw_by_boundary(doc: &mut Document, id: ElementId, k: u8) -> Result<Stri
     }
     w.location = line;
     let text = creabim_core::walls::location_label(doc.model(), w);
-    doc.commit(creabim_core::Transaction::new("Wall location line").replace(e, after))
-        .map_err(|e| e.to_string())?;
+    // the line is picked on the wall as it stands: the wall stays
+    creabim_core::walls::in_place(|| {
+        doc.commit(creabim_core::Transaction::new("Wall location line").replace(e, after))
+    })
+    .map_err(|e| e.to_string())?;
     Ok(format!(
         "The wall is drawn by {text} now. It stays where it is; new widths and layers keep that line put."
     ))
@@ -4819,6 +4822,52 @@ fn draw_view_range(painter: &Painter, input: &PaneInput, a: DVec2, b: DVec2, dep
     }
 }
 
+/// The location lines of the other walls selected with the active one
+/// (whose line [`interact`] draws), so a selection of several walls shows
+/// every wall's reference line.
+pub fn draw_location_lines(
+    model: &creabim_core::Model,
+    painter: &Painter,
+    input: &PaneInput,
+    others: &[ElementId],
+) {
+    for id in others {
+        if let Some(ElementKind::Wall(w)) = model.get(*id).map(|e| &e.kind) {
+            paint_location_line(model, painter, input, w);
+        }
+    }
+}
+
+/// A wall's location line, dashed, with a cross at an end that may not
+/// join.
+fn paint_location_line(
+    model: &creabim_core::Model,
+    painter: &Painter,
+    input: &PaneInput,
+    w: &creabim_core::Wall,
+) {
+    let z = walls::base_z(model, w);
+    let (a, b) = walls::location_line(model, w);
+    let (Some(pa), Some(pb)) = ((input.project)(a.extend(z)), (input.project)(b.extend(z))) else {
+        return;
+    };
+    painter.add(egui::Shape::dashed_line(
+        &[pa, pb],
+        Stroke::new(1.2, interaction_ink()),
+        8.0,
+        3.0,
+    ));
+    for (i, p) in [pa, pb].into_iter().enumerate() {
+        if w.disallow_join[i] {
+            let o = Vec2::new(10.0, -10.0);
+            let s = Stroke::new(2.0, Color32::from_rgb(200, 40, 40));
+            let c = p + o;
+            painter.line_segment([c - Vec2::splat(4.0), c + Vec2::splat(4.0)], s);
+            painter.line_segment([c + Vec2::new(-4.0, 4.0), c + Vec2::new(4.0, -4.0)], s);
+        }
+    }
+}
+
 /// Draw the selected element's handles and run a drag on them (or on the
 /// element itself). Returns `true` while a drag runs, so the pane leaves
 /// the pointer alone, and puts a message for the status bar in `status`.
@@ -5604,25 +5653,7 @@ pub fn interact(
 
     // a selected wall's location line, and a cross at an end that may not join
     if let Some(ElementKind::Wall(w)) = element.as_ref().map(|e| &e.kind) {
-        let z = walls::base_z(doc.model(), w);
-        let (a, b) = walls::location_line(doc.model(), w);
-        if let (Some(pa), Some(pb)) = ((input.project)(a.extend(z)), (input.project)(b.extend(z))) {
-            painter.add(egui::Shape::dashed_line(
-                &[pa, pb],
-                Stroke::new(1.2, interaction_ink()),
-                8.0,
-                3.0,
-            ));
-            for (i, p) in [pa, pb].into_iter().enumerate() {
-                if w.disallow_join[i] {
-                    let o = Vec2::new(10.0, -10.0);
-                    let s = Stroke::new(2.0, Color32::from_rgb(200, 40, 40));
-                    let c = p + o;
-                    painter.line_segment([c - Vec2::splat(4.0), c + Vec2::splat(4.0)], s);
-                    painter.line_segment([c + Vec2::new(-4.0, 4.0), c + Vec2::new(4.0, -4.0)], s);
-                }
-            }
-        }
+        paint_location_line(doc.model(), painter, input, w);
     }
 
     // flips are Space (facing) and Shift+Space (hand), and the action
@@ -7558,6 +7589,11 @@ mod tests {
             .into_iter()
             .find(|h| h.kind == kind)
             .unwrap();
+        // the wall moved onto its old centreline, now its exterior face
+        let w = match &m.get(id).unwrap().kind {
+            ElementKind::Wall(w) => w.clone(),
+            _ => unreachable!(),
+        };
         let (_, b) = walls::location_line(&m, &w);
         assert!(
             grip.at.truncate().distance(b) < 1e-9,

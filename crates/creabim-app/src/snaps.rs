@@ -50,8 +50,11 @@ pub enum SnapKind {
     GuideCross,
     /// On a face of a wall (or any line) of the level traced underneath.
     UnderlayFace,
-    /// On the centreline of a wall of the level traced underneath.
+    /// On the reference line of a wall of the level traced underneath.
     UnderlayCentre,
+    /// On a wall's reference line (its location line), the axis it is
+    /// drawn along: never drawn itself.
+    WallAxis,
     /// No object snap: the point under the pointer, rounded to the
     /// increment when that is on.
     Grid,
@@ -106,7 +109,8 @@ impl SnapKind {
             SnapKind::OnTempGuide => "On guide line",
             SnapKind::GuideCross => "Guide intersection",
             SnapKind::UnderlayFace => "Underlay face",
-            SnapKind::UnderlayCentre => "Underlay centreline",
+            SnapKind::UnderlayCentre => "Underlay wall axis",
+            SnapKind::WallAxis => "Wall axis",
             SnapKind::Grid => "",
             SnapKind::Division => "Division",
             SnapKind::CentreLine => "Centre line",
@@ -268,7 +272,8 @@ impl SnapSettings {
                 SnapKind::OnEdge
                 | SnapKind::OnFace
                 | SnapKind::UnderlayFace
-                | SnapKind::UnderlayCentre => self.nearest,
+                | SnapKind::UnderlayCentre
+                | SnapKind::WallAxis => self.nearest,
                 SnapKind::Guide => self.guides,
                 SnapKind::OnGridLine => self.grid_lines,
                 SnapKind::AxisX | SnapKind::AxisY => self.axis,
@@ -281,7 +286,9 @@ impl SnapSettings {
     /// Is geometry from this source wanted at all?
     fn takes(&self, src: Source) -> bool {
         match src {
-            Source::Edge | Source::Underlay | Source::UnderlayCentre => true,
+            Source::Edge | Source::Underlay | Source::UnderlayCentre | Source::WallAxis => {
+                true
+            }
             Source::CentreLine => self.center,
             Source::Guide => self.guides,
             Source::GridLine => self.grid_lines,
@@ -532,8 +539,11 @@ pub enum Source {
     GridLine,
     /// A line of the level traced underneath.
     Underlay,
-    /// A wall centreline of the level traced underneath: never drawn.
+    /// A wall's reference line on the level traced underneath: never
+    /// drawn.
     UnderlayCentre,
+    /// A wall's reference line on the plan's own level: never drawn.
+    WallAxis,
     /// An object's centre line: only a line, never drawn (MU142).
     CentreLine,
 }
@@ -546,6 +556,7 @@ impl Source {
             Source::GridLine => SnapKind::OnGridLine,
             Source::Underlay => SnapKind::UnderlayFace,
             Source::UnderlayCentre => SnapKind::UnderlayCentre,
+            Source::WallAxis => SnapKind::WallAxis,
             Source::CentreLine => SnapKind::CentreLine,
         }
     }
@@ -1089,33 +1100,75 @@ impl Snapper {
         self.on_screen = OnScreen::default();
     }
 
-    /// Every guide in the model, for the 3D view, `reach` metres each way.
-    /// The centrelines of the walls of the level a plan traces underneath,
-    /// so a wall drawn over one can follow its face or its middle.
-    pub fn add_underlay_centres(&mut self, model: &creabim_core::Model, view: ElementId) {
+    /// The reference lines of the walls in a plan: of its own level, and
+    /// of the level it traces underneath. A wall's reference line (its
+    /// location line) is the axis it was drawn along and stays on, so a
+    /// wall or a guide drawn next can start at its end or run along it;
+    /// the centreline is only where the thickness happens to put the
+    /// middle, and is not offered.
+    pub fn add_wall_axes(&mut self, model: &creabim_core::Model, view: ElementId) {
         let Some(creabim_core::ElementKind::View(v)) = model.get(view).map(|e| &e.kind) else {
             return;
         };
         let creabim_core::ViewKind::Plan { level, .. } = v.kind else {
             return;
         };
-        let Some(under) = v.underlay.level(model, level) else {
-            return;
-        };
+        let under = v.underlay.level(model, level);
         for e in model.iter() {
-            if let creabim_core::ElementKind::Wall(w) = &e.kind {
-                if w.level != under || w.curtain.is_some() {
-                    continue;
-                }
-                // a wall's start and end are on its centreline
-                self.add_segment(
-                    w.start.extend(0.0),
-                    w.end.extend(0.0),
-                    Source::UnderlayCentre,
-                    Some(e.id),
-                );
+            let creabim_core::ElementKind::Wall(w) = &e.kind else {
+                continue;
+            };
+            if w.curtain.is_some() {
+                continue;
+            }
+            let src = if w.level == level {
+                Source::WallAxis
+            } else if Some(w.level) == under {
+                Source::UnderlayCentre
+            } else {
+                continue;
+            };
+            self.add_wall_axis(model, w, src, e.id);
+        }
+    }
+
+    /// One wall's reference line, straight or round its arc: along it, at
+    /// its ends and at its middle. The line is where the wall was drawn and
+    /// stays, so lines drawn to meet keep meeting.
+    fn add_wall_axis(
+        &mut self,
+        model: &creabim_core::Model,
+        w: &creabim_core::Wall,
+        src: Source,
+        host: ElementId,
+    ) {
+        if !w.is_arc() {
+            let (a, b) = creabim_core::walls::location_line(model, w);
+            self.add_segment(a.extend(0.0), b.extend(0.0), src, Some(host));
+            return;
+        }
+        // left of start → end positive
+        let s = creabim_core::walls::location_offset(model, w);
+        let len = w.length();
+        // round the arc, a piece every quarter metre
+        let n = ((len / 0.25).ceil() as usize).clamp(8, 64);
+        let pts: Vec<DVec3> = (0..=n)
+            .map(|i| w.place(len * i as f64 / n as f64, s).extend(0.0))
+            .collect();
+        for p in pts.windows(2) {
+            if p[0].distance(p[1]) > 1e-9 {
+                self.segments.push(Segment {
+                    a: p[0],
+                    b: p[1],
+                    src,
+                    host: Some(host),
+                    arc: None,
+                });
             }
         }
+        self.point(pts[0], SnapKind::Endpoint, src, Some(host));
+        self.point(pts[n], SnapKind::Endpoint, src, Some(host));
+        self.point(w.place(len / 2.0, s).extend(0.0), SnapKind::Midpoint, src, Some(host));
     }
 
     /// Every object's middle on `level` (none: every level, each at its
@@ -1158,6 +1211,7 @@ impl Snapper {
         }
     }
 
+    /// Every guide in the model, for the 3D view, `reach` metres each way.
     pub fn add_guides(&mut self, model: &creabim_core::Model, reach: f64) {
         for e in model.iter() {
             if let creabim_core::ElementKind::Guide(g) = &e.kind {
@@ -2193,6 +2247,7 @@ fn marker(painter: &Painter, snap: Snap, at: Pos2, from: Option<Pos2>) -> Option
         SnapKind::UnderlayFace | SnapKind::UnderlayCentre => Color32::from_rgb(20, 140, 150),
         // an object's centre line, in the guides' pink (MU142 mock-up)
         SnapKind::CentreLine => Color32::from_rgb(224, 69, 123),
+        SnapKind::WallAxis => Color32::from_rgb(200, 40, 40),
         SnapKind::Grid => return None,
     };
     let s = Stroke::new(2.0, c);
@@ -2282,7 +2337,7 @@ fn marker(painter: &Painter, snap: Snap, at: Pos2, from: Option<Pos2>) -> Option
             painter.circle_stroke(at, r * 0.7, s);
             painter.line_segment([at + egui::vec2(-r, r), at + egui::vec2(r, r)], s);
         }
-        SnapKind::UnderlayCentre => {
+        SnapKind::UnderlayCentre | SnapKind::WallAxis => {
             painter.circle_stroke(at, r * 0.7, s);
             painter.line_segment(
                 [
@@ -3539,14 +3594,53 @@ mod tests {
         tx.apply(&mut model).unwrap();
         let drawing = creabim_geom::section::view_drawing(&model, plan.id).unwrap();
         let mut s = Snapper::from_drawing(&drawing.items, &[]);
-        s.add_underlay_centres(&model, plan.id);
+        s.add_wall_axes(&model, plan.id);
         let face = s.snap(&ALL, at(52.3, 0.16), &flat, None, None).unwrap();
         assert_eq!(face.kind, SnapKind::UnderlayFace);
         assert!((face.p.y - 0.15).abs() < 1e-9);
         let centre = s.snap(&ALL, at(52.3, 0.01), &flat, None, None).unwrap();
         assert_eq!(centre.kind, SnapKind::UnderlayCentre);
         assert!(centre.p.y.abs() < 1e-9);
-        assert_eq!(centre.kind.label(), "Underlay centreline");
+        assert_eq!(centre.kind.label(), "Underlay wall axis");
+    }
+
+    #[test]
+    fn a_wall_snaps_on_its_reference_line_not_its_centreline() {
+        let mut model = creabim_core::sample::sample_house();
+        let plan = model
+            .iter()
+            .find(|e| matches!(&e.kind, ElementKind::View(v)
+                if matches!(v.kind, creabim_core::ViewKind::Plan { .. })))
+            .unwrap()
+            .clone();
+        let ElementKind::View(v) = &plan.kind else { unreachable!() };
+        let creabim_core::ViewKind::Plan { level, .. } = v.kind else { unreachable!() };
+        // drawn by its exterior face, on the right of start → end: y = -0.15
+        let mut w = creabim_core::Wall::new(
+            level,
+            DVec2::new(50.0, 0.0),
+            DVec2::new(55.0, 0.0),
+            0.3,
+            2.7,
+        );
+        w.location = creabim_core::LocationLine::ExteriorFace;
+        let wall = Element::new("Far wall", ElementKind::Wall(w));
+        let id = wall.id;
+        Transaction::new("Add").insert(wall).apply(&mut model).unwrap();
+        let mut s = Snapper::new();
+        s.add_wall_axes(&model, plan.id);
+        // along the reference line, and at its end
+        let on = s.snap(&ALL, at(52.3, -0.16), &flat, None, None).unwrap();
+        assert_eq!(on.kind, SnapKind::WallAxis);
+        assert_eq!(on.host, Some(id));
+        assert!((on.p.y + 0.15).abs() < 1e-9);
+        let end = s.snap(&ALL, at(55.02, -0.14), &flat, None, None).unwrap();
+        assert_eq!(end.kind, SnapKind::Endpoint);
+        assert!(end.p.truncate().distance(DVec2::new(55.0, -0.15)) < 1e-9);
+        // the centreline is not a snap
+        assert!(s
+            .snap(&ALL, at(52.3, 0.0), &flat, None, None)
+            .is_none_or(|h| h.kind == SnapKind::Grid));
     }
 
     #[test]
