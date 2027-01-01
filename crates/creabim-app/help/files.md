@@ -4,7 +4,7 @@
 
 A CreaBIM project is a `.creabim` file. It holds the model, its views, sheets, styles and templates, and the **undo history**: you can still undo after closing and reopening the project.
 
-- `Ctrl+S` or *File › Save* saves. *Save as…* saves under another name.
+- `Ctrl+S` or *File › Save* asks where to save a new project. If the dialog leaves off `.creabim`, add it to the name. Later saves go to the same file. *Save as…* saves under another name.
 - `Ctrl+O` or *File › Open…* opens a `.creabim`, `.ifc` or `.ifcx` file.
 - *File › Open recent* lists the last ten projects.
 - Dropping a file on the window opens it.

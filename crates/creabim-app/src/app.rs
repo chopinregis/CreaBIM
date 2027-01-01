@@ -1080,6 +1080,10 @@ impl CreaBimApp {
     }
 
     fn save(&mut self) {
+        if self.saved_revision.is_none() {
+            self.save_as();
+            return;
+        }
         let r = self.save_file();
         self.report(r, format!("Saved {}", self.path));
     }

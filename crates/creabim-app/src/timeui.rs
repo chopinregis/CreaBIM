@@ -22,6 +22,8 @@ pub struct TimeUi {
     pub clock: pt::Clock,
     /// The project file the book belongs to.
     path: String,
+    /// Until a project is opened or saved, its name is only a suggestion.
+    has_file: bool,
     /// Changed since it was last written beside the project.
     dirty: bool,
     last_store: f64,
@@ -85,7 +87,7 @@ impl CreaBimApp {
     /// Each frame: follow the project open, count, and keep the book.
     pub(super) fn time_frame(&mut self, ctx: &egui::Context) {
         let now = pt::now_s();
-        if self.time.path != self.path {
+        if self.time.path != self.path || self.time.has_file != self.saved_revision.is_some() {
             self.time_switch(now);
         }
         if now - self.time.tz_at > 60.0 {
@@ -124,19 +126,25 @@ impl CreaBimApp {
     /// Another project is open: keep the last one's book, read this one's.
     fn time_switch(&mut self, now: f64) {
         let was = std::mem::take(&mut self.time.path);
-        let was_on_disk = !was.is_empty() && std::path::Path::new(&was).exists();
+        let was_on_disk = self.time.has_file && std::path::Path::new(&was).exists();
         if was_on_disk {
             self.time_store_at(&was);
         }
         self.time.clock.close();
         self.time.picked = None;
         self.time.path = self.path.clone();
-        // a project saved for the first time keeps what was counted
-        // before it had a file
-        let carry = !was_on_disk && !self.time.book.entries.is_empty() && !was.is_empty();
+        self.time.has_file = self.saved_revision.is_some();
+        // Keep time while the suggested name changes, but never carry
+        // those entries into a project opened from disk.
+        let carry = !self.time.has_file
+            && !was_on_disk
+            && !self.time.book.entries.is_empty()
+            && !was.is_empty();
         if !carry {
             let standard = creabim_core::standards::of(self.doc.model()).name;
-            self.time.book = pt::load(&self.path)
+            self.time.book = self
+                .saved_revision
+                .and_then(|_| pt::load(&self.path))
                 .unwrap_or_else(|| TimeBook::new(Scheme::for_standard(&standard)));
             self.time.dirty = false;
         } else {
@@ -148,19 +156,23 @@ impl CreaBimApp {
     /// The project was just saved, perhaps under a new name (Save as, or
     /// its first save): its time goes with it.
     pub(super) fn time_frame_path_sync(&mut self) {
-        if self.time.path == self.path {
+        if self.time.has_file && self.time.path == self.path {
             return;
         }
         let was = std::mem::take(&mut self.time.path);
-        if !was.is_empty() && std::path::Path::new(&was).exists() {
+        if self.time.has_file && std::path::Path::new(&was).exists() {
             self.time_store_at(&was);
         }
         self.time.path = self.path.clone();
+        self.time.has_file = true;
         self.time.dirty = true;
     }
 
     /// Write the book beside the project now.
     pub(super) fn time_store(&mut self) {
+        if !self.time.has_file {
+            return;
+        }
         let path = self.time.path.clone();
         self.time_store_at(&path);
     }
@@ -872,6 +884,31 @@ mod tests {
         assert!((app.time.book.total_hours() - 1.0).abs() < 1e-9);
         assert_eq!(app.time.view, TimeView::Entries);
         assert!(app.time_controls().iter().any(|c| c["id"] == "time.csv"));
+    }
+
+    #[test]
+    fn first_save_keeps_time_separate_from_a_project_with_the_suggested_name() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.run_action(&ctx, "new.empty");
+        let dir = std::env::temp_dir().join(format!("creabim-time-new-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        app.path = dir.join(&app.path).display().to_string();
+        std::fs::write(&app.path, b"other project").unwrap();
+        let other = pt::book_path(&app.path).unwrap();
+        let original = br#"{"currency":"other project"}"#;
+        std::fs::write(&other, original).unwrap();
+
+        app.time_frame(&ctx);
+        app.time_action(&ctx, "time.manual", "");
+        app.time_store();
+        app.path = dir.join("chosen.creabim").display().to_string();
+        app.save_file().unwrap();
+        assert_eq!(std::fs::read(other).unwrap().as_slice(), original);
+        let book = pt::load(&app.path).unwrap();
+        assert_ne!(book.currency, "other project");
+        assert_eq!(book.entries.len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

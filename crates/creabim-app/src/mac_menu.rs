@@ -278,7 +278,8 @@ impl CreaBimApp {
             if self.mac_menu_blocked() {
                 break;
             }
-            if !matches!(action.as_str(), "save" | "app.exit") {
+            // The first Save needs a frame to show the file picker.
+            if action != "app.exit" && (action != "save" || self.saved_revision.is_none()) {
                 reveal_window_if_hidden(ctx);
             }
             self.close_popup();
@@ -321,6 +322,36 @@ mod tests {
             output.viewport_commands[&ViewportId::ROOT],
             [ViewportCommand::Close]
         );
+    }
+
+    #[test]
+    fn minimized_save_reveals_the_window_only_to_choose_a_file() {
+        let mut app = super::super::test_app();
+        let ctx = egui::Context::default();
+        let path =
+            std::env::temp_dir().join(format!("creabim-menu-{}.creabim", std::process::id()));
+        app.path = path.display().to_string();
+        let save = |app: &mut CreaBimApp| {
+            ctx.run_logic(&minimized(), |ctx| {
+                app.run_mac_actions(ctx, vec!["save".into()]);
+            })
+        };
+        let first = save(&mut app);
+        assert!(app.save_as_dialog.is_some());
+        assert_eq!(
+            first.viewport_commands[&ViewportId::ROOT],
+            [ViewportCommand::Minimized(false), ViewportCommand::Focus]
+        );
+        app.save_as_step(&ctx, |_| {
+            Box::pin(std::future::ready(Some(path.clone().into())))
+        });
+        let next = save(&mut app);
+        assert!(next
+            .viewport_commands
+            .get(&ViewportId::ROOT)
+            .is_none_or(Vec::is_empty));
+        assert!(app.save_as_dialog.is_none() && path.is_file());
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
